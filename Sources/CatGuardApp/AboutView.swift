@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct AboutView: View {
+    let showReportIssue: () -> Void
+
     private var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
     }
@@ -32,7 +34,7 @@ struct AboutView: View {
                 destination: URL(string: "https://github.com/oana-ffg/catguard")!
             )
 
-            Link("catguard@firefungames.com", destination: URL(string: "mailto:catguard@firefungames.com")!)
+            Button("Report Issue…", action: showReportIssue)
 
             Text("Copyright © 2026 Oana Alina Goge · MIT License")
                 .font(.caption)

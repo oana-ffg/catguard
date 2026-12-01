@@ -92,6 +92,12 @@ final class PhysicalInputGuard: @unchecked Sendable {
         try checkHealth()
     }
 
+    var diagnosticTapStatus: IssueDiagnostics.EventTap {
+        guard let eventTap else { return .stopped }
+        guard CFMachPortIsValid(eventTap) else { return .invalid }
+        return CGEvent.tapIsEnabled(tap: eventTap) ? .enabled : .disabled
+    }
+
     /// Non-prompting probes; called by the coordinator health timer and after a disabled callback.
     func checkHealth() throws {
         try EventTapHealthCheck.validate(

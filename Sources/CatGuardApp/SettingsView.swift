@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var coordinator: GuardCoordinator
+    let showReportIssue: () -> Void
 
     var body: some View {
         Form {
@@ -21,6 +22,7 @@ struct SettingsView: View {
             }
 
             Section("General") {
+                Button("Report Issue…", action: showReportIssue)
                 Toggle(
                     "Start CatGuard at login",
                     isOn: Binding(

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private static let didShowFirstLaunchSettingsKey = "didShowFirstLaunchSettings"
 
     let coordinator = GuardCoordinator()
@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItemController: StatusItemController?
     private var settingsWindowController: NSWindowController?
     private var aboutWindowController: NSWindowController?
+    private var reportWindowController: NSWindowController?
+    private var reportModel: IssueReportModel?
     private var isFinishingTermination = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -23,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator: coordinator,
             showSettings: { [weak self] in self?.showSettings() },
             showAbout: { [weak self] in self?.showAbout() },
+            showReportIssue: { [weak self] in self?.showReportIssue() },
             checkForUpdates: { [weak updater] in updater?.checkForUpdates() }
         )
 
@@ -39,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !isFinishingTermination else { return .terminateNow }
         isFinishingTermination = true
+        reportModel?.cancel()
         Task {
             await coordinator.stop()
             sender.reply(toApplicationShouldTerminate: true)
@@ -52,7 +56,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 title: "CatGuard Settings",
                 width: 560,
                 height: 520,
-                rootView: SettingsView(coordinator: coordinator)
+                rootView: SettingsView(
+                    coordinator: coordinator,
+                    showReportIssue: { [weak self] in self?.showReportIssue() }
+                )
             )
         }
         show(settingsWindowController)
@@ -64,10 +71,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 title: "About CatGuard",
                 width: 480,
                 height: 430,
-                rootView: AboutView()
+                rootView: AboutView(showReportIssue: { [weak self] in self?.showReportIssue() })
             )
         }
         show(aboutWindowController)
+    }
+
+    private func showReportIssue() {
+        if reportWindowController == nil {
+            let os = ProcessInfo.processInfo.operatingSystemVersion
+            let context = IssueReportContext(
+                appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+                os: "macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+            )
+            let model = IssueReportModel(context: context, client: .live())
+            let controller = makeWindowController(
+                title: "Report Issue",
+                width: 600,
+                height: 640,
+                rootView: ReportIssueView(model: model) { [weak self] in
+                    self?.coordinator.issueDiagnostics(context: context).preview()
+                }
+            )
+            controller.window?.delegate = self
+            reportModel = model
+            reportWindowController = controller
+        }
+        show(reportWindowController)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === reportWindowController?.window {
+            reportModel?.cancel()
+        }
     }
 
     private func makeWindowController<Content: View>(

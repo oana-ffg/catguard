@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreGraphics
 import Foundation
 import OSLog
 
@@ -7,6 +8,9 @@ import OSLog
 final class GuardCoordinator: ObservableObject {
     @Published private(set) var protectionState: ProtectionState = .inputActive {
         didSet {
+            if protectionState.diagnosticState != oldValue.diagnosticState {
+                diagnosticLog.record(.protectionChanged(protectionState.diagnosticState))
+            }
             if protectionState != oldValue {
                 scheduleMaintenance()
                 updateHealthTimer()
@@ -70,6 +74,7 @@ final class GuardCoordinator: ObservableObject {
     private var session = GuardSessionTracker()
     private var bypassIdleTimer = BypassIdleTimer()
     private var savedRescuePhrase = RescuePhrase.default
+    private var diagnosticLog = IssueDiagnostics.Log()
     private let focusLogger = Logger(subsystem: "com.firefungames.catguard", category: "Focus")
     private lazy var focusMonitor = FocusStateMonitor(
         query: { try await FocusGuardIntent.current.isEnabled },
@@ -196,6 +201,30 @@ final class GuardCoordinator: ObservableObject {
         inputGuard.stop()
     }
 
+    func issueDiagnostics(context: IssueReportContext) -> IssueDiagnostics {
+        #if arch(arm64)
+        let architecture = IssueDiagnostics.Architecture.arm64
+        #elseif arch(x86_64)
+        let architecture = IssueDiagnostics.Architecture.x86_64
+        #else
+        let architecture = IssueDiagnostics.Architecture.unknown
+        #endif
+
+        return IssueDiagnostics(
+            context: context,
+            architecture: architecture,
+            accessibilityGranted: CGPreflightPostEventAccess(),
+            inputMonitoringGranted: CGPreflightListenEventAccess(),
+            focusActive: focusActive,
+            focusStateKnown: updateGate.focusStateKnown,
+            focusMonitoringUnavailable: focusMonitoringUnavailable,
+            manualArmActive: manualArmActive,
+            protection: protectionState.diagnosticState,
+            eventTap: inputGuard.diagnosticTapStatus,
+            log: diagnosticLog
+        )
+    }
+
     func reportUpdateIssue(_ message: String) { settingsMessage = message }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -290,6 +319,7 @@ final class GuardCoordinator: ObservableObject {
             focusMonitoringUnavailable = false
             applyFocusState(enabled)
         case .failure(let attempts, let shouldFailOpen, let message):
+            diagnosticLog.record(.focusCheckFailed(unavailable: shouldFailOpen))
             updateGate.focusStateKnown = false
             focusMonitoringUnavailable = shouldFailOpen
             if shouldFailOpen {
@@ -309,6 +339,7 @@ final class GuardCoordinator: ObservableObject {
 
     private func applyFocusState(_ enabled: Bool) {
         guard enabled != focusActive else { return }
+        diagnosticLog.record(.focusChanged(active: enabled))
         let transition = activationReasons.setFocusActive(enabled)
         switch transition {
         case .activated:

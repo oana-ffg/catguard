@@ -2,8 +2,9 @@
 
 CatGuard 0.2.0 (build 2) uses `com.firefungames.catguard`, Developer ID, hardened
 runtime, notarization and Sparkle 2.8.1. It runs on macOS 14+ on Apple Silicon and
-Intel. Support: catguard@firefungames.com. Inspect/build source if preferred: a
-publisher signature does not prove safety.
+Intel. Choose **Report Issue…** in CatGuard or use
+[GitHub Issues](https://github.com/oana-ffg/catguard/issues) for help. Inspect or
+build source if preferred. A publisher signature does not prove safety.
 
 ## Prepare without publishing
 

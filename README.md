@@ -87,7 +87,15 @@ Sparkle 2 checks, downloads, and installs signed updates automatically. Updates
 wait until both Focus protection and the manual latch are inactive, including
 when protection is temporarily bypassed or unavailable. The menu also offers
 **Check for Updates…**. Update requests contact GitHub; input events and rescue
-phrases never leave the app. Publisher/support: catguard@firefungames.com.
+phrases never leave the app.
+
+## Report an issue
+
+Choose **Report Issue…** from CatGuard’s menu-bar menu, About, or Settings.
+The reply email is optional. Diagnostic logs are off by default. If you enable
+them, CatGuard shows the exact diagnostics before sending. You can also use
+[GitHub Issues](https://github.com/oana-ffg/catguard/issues) and paste a copy from
+the app if submission fails.
 
 ## Local setup
 

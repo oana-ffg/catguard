@@ -36,6 +36,22 @@ enum ProtectionState: Equatable {
         }
     }
 
+    enum DiagnosticState: String {
+        case inputActive = "input active"
+        case guarded
+        case bypassed
+        case unavailable
+    }
+
+    var diagnosticState: DiagnosticState {
+        switch self {
+        case .inputActive: .inputActive
+        case .guarded: .guarded
+        case .bypassed: .bypassed
+        case .unavailable: .unavailable
+        }
+    }
+
     var isBypassed: Bool {
         if case .bypassed = self { return true }
         return false

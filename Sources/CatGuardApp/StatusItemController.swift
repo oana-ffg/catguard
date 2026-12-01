@@ -7,6 +7,7 @@ final class StatusItemController: NSObject {
     private let coordinator: GuardCoordinator
     private let showSettings: () -> Void
     private let showAbout: () -> Void
+    private let showReportIssue: () -> Void
     private let checkForUpdates: () -> Void
     private var cancellables: Set<AnyCancellable> = []
 
@@ -14,11 +15,13 @@ final class StatusItemController: NSObject {
         coordinator: GuardCoordinator,
         showSettings: @escaping () -> Void,
         showAbout: @escaping () -> Void,
+        showReportIssue: @escaping () -> Void,
         checkForUpdates: @escaping () -> Void
     ) {
         self.coordinator = coordinator
         self.showSettings = showSettings
         self.showAbout = showAbout
+        self.showReportIssue = showReportIssue
         self.checkForUpdates = checkForUpdates
         super.init()
 
@@ -115,6 +118,7 @@ final class StatusItemController: NSObject {
 
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(withTitle: "Check for Updates…", action: #selector(checkUpdates), keyEquivalent: "")
+        menu.addItem(withTitle: "Report Issue…", action: #selector(openReportIssue), keyEquivalent: "")
         menu.addItem(withTitle: "About CatGuard", action: #selector(openAbout), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit CatGuard", action: #selector(quit), keyEquivalent: "q")
@@ -148,6 +152,8 @@ final class StatusItemController: NSObject {
     @objc private func openAbout() {
         showAbout()
     }
+
+    @objc private func openReportIssue() { showReportIssue() }
 
     @objc private func quit() {
         NSApp.terminate(nil)
