@@ -9,7 +9,7 @@ final class IssueReportModel: ObservableObject {
     @Published private(set) var isSubmitting = false
     @Published private(set) var submittedID: UUID?
     @Published private(set) var notice: String?
-    @Published private(set) var showsFallback = false
+    @Published private var showsSubmissionFallback = false
 
     private struct Attempt {
         let report: IssueReport
@@ -17,7 +17,7 @@ final class IssueReportModel: ObservableObject {
         var failure: IssueIntakeFailure?
     }
 
-    private let context: IssueReportContext
+    let context: IssueReportContext
     private let client: IssueIntakeClient
     private let now: @Sendable () -> Date
     private var task: Task<Void, Never>?
@@ -48,6 +48,14 @@ final class IssueReportModel: ObservableObject {
         return "Send Report"
     }
 
+    var isDuplicateReport: Bool {
+        currentAttempt?.failure?.reason == .duplicateReport
+    }
+
+    var showsFallback: Bool {
+        showsSubmissionFallback || isDuplicateReport
+    }
+
     var canRestorePreviousDetails: Bool {
         guard let lastAttemptIndex, attempts[lastAttemptIndex].firstPostAt != nil else { return false }
         let previous = attempts[lastAttemptIndex].report
@@ -73,6 +81,9 @@ final class IssueReportModel: ObservableObject {
 
     func blockingMessage(at date: Date) -> String? {
         if let attempt = currentAttempt {
+            if attempt.failure?.reason == .duplicateReport {
+                return attempt.failure?.localizedDescription
+            }
             if let deadline = retryDeadline(for: attempt), date >= deadline {
                 return IssueIntakeFailure(.retryWindowExpired).localizedDescription
             }
@@ -96,7 +107,7 @@ final class IssueReportModel: ObservableObject {
             details = try IssueReportDetails(draft: draft, context: context)
         } catch {
             notice = error.localizedDescription
-            showsFallback = true
+            showsSubmissionFallback = false
             return nil
         }
 
@@ -134,20 +145,20 @@ final class IssueReportModel: ObservableObject {
                 notice = attempts[index].firstPostAt == nil
                     ? "Submission was cancelled. Your draft is still here."
                     : "Submission was cancelled. Retry this report to check whether it went through."
-                showsFallback = true
+                showsSubmissionFallback = true
             } catch let failure as IssueIntakeFailure {
                 attempts[index].failure = failure
                 if failure.reason != .duplicateReport, let retryAt = failure.retryAt {
                     retryNotBefore = max(retryAt, retryNotBefore ?? .distantPast)
                 }
-                // A conflict or expired retry window is already shown by blockingMessage.
-                if failure.reason != .conflict && failure.reason != .retryWindowExpired {
+                // These failures are already shown by blockingMessage.
+                if ![.conflict, .duplicateReport, .retryWindowExpired].contains(failure.reason) {
                     notice = failure.localizedDescription
                 }
-                showsFallback = true
+                showsSubmissionFallback = true
             } catch {
                 notice = "CatGuard couldn’t prepare the report. Your draft is still here."
-                showsFallback = true
+                showsSubmissionFallback = true
             }
         }
         self.task = task
@@ -159,13 +170,13 @@ final class IssueReportModel: ObservableObject {
     }
 
     func startNewReport() {
-        guard submittedID != nil, task == nil else { return }
+        guard task == nil, submittedID != nil || isDuplicateReport else { return }
+        if submittedID != nil { attempts.removeAll() }
         draft = IssueReportDraft()
-        attempts.removeAll()
         lastAttemptIndex = nil
         submittedID = nil
         notice = nil
-        showsFallback = false
+        showsSubmissionFallback = false
     }
 
     func reportForClipboard() -> String {

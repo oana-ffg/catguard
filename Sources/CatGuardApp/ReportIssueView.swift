@@ -49,6 +49,9 @@ struct ReportIssueView: View {
             }
             Section("Diagnostics") {
                 Toggle("Include diagnostic logs", isOn: includeDiagnostics)
+                Text("Always sent: CatGuard \(model.context.appVersion) · \(model.context.os). Sent to FireFun Games.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 if let diagnostics = model.draft.diagnostics {
                     Text("Review the exact diagnostic text that will be sent.")
                         .font(.callout)
@@ -103,7 +106,7 @@ struct ReportIssueView: View {
                     if let diagnostics = model.draft.diagnostics {
                         Button("Copy Diagnostics") { copy(diagnostics, confirmation: "Diagnostics copied.") }
                     }
-                    Link("Open GitHub Issues", destination: Self.issuesURL)
+                    Link("Open Public GitHub Issues", destination: Self.issuesURL)
                 }
                 .disabled(model.isSubmitting)
             }
@@ -128,12 +131,17 @@ struct ReportIssueView: View {
                         }
                     }
                     Spacer()
-                    Button(model.submitTitle) {
-                        clipboardNotice = nil
-                        model.submit()
+                    if model.isDuplicateReport {
+                        Button("New Report", action: startNewReport)
+                            .buttonStyle(.borderedProminent)
+                    } else {
+                        Button(model.submitTitle) {
+                            clipboardNotice = nil
+                            model.submit()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(blockingMessage != nil || model.descriptionLength == 0)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(blockingMessage != nil || model.descriptionLength == 0)
                 }
             }
         }
@@ -151,13 +159,15 @@ struct ReportIssueView: View {
             Text("Report ID: \(reportID.uuidString)")
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
-            Button("New Report") {
-                diagnosticsUnavailable = false
-                clipboardNotice = nil
-                model.startNewReport()
-            }
+            Button("New Report", action: startNewReport)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func startNewReport() {
+        diagnosticsUnavailable = false
+        clipboardNotice = nil
+        model.startNewReport()
     }
 
     private func copy(_ text: String, confirmation: String) {

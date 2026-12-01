@@ -2,7 +2,9 @@ import CryptoKit
 import Foundation
 
 enum IssueProofOfWork {
-    static func solve(token: String, difficulty: Int, expiresAt: Date) async throws -> String {
+    static func solve(
+        token: String, difficulty: Int, deadline: Date, now: @escaping @Sendable () -> Date
+    ) async throws -> String {
         guard (0...24).contains(difficulty) else { throw IssueIntakeFailure(.unexpectedResponse) }
 
         try Task.checkCancellation()
@@ -14,7 +16,7 @@ enum IssueProofOfWork {
             while true {
                 if candidate.isMultiple(of: 1_024) {
                     try Task.checkCancellation()
-                    guard Date() < expiresAt else { throw IssueIntakeFailure(.expiredChallenge) }
+                    guard now() < deadline else { throw IssueIntakeFailure(.expiredChallenge) }
                 }
                 let nonce = String(candidate)
                 if difficulty == 0 { return nonce }

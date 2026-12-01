@@ -108,17 +108,17 @@ struct IssueIntakeClient: Sendable {
         while true {
             try Task.checkCancellation()
             do {
-                let challenge = try await fetchChallenge()
+                let (challenge, deadline) = try await fetchChallenge()
                 let nonce = try await IssueProofOfWork.solve(
-                    token: challenge.token, difficulty: challenge.difficulty, expiresAt: challenge.expiresAt
+                    token: challenge.token, difficulty: challenge.difficulty, deadline: deadline, now: now
                 )
                 let body = try report.body(token: challenge.token, nonce: nonce)
                 let postTime = now()
-                guard postTime < challenge.expiresAt else { throw IssueIntakeFailure(.expiredChallenge) }
+                guard postTime < deadline else { throw IssueIntakeFailure(.expiredChallenge) }
                 try Task.checkCancellation()
                 try await willPost(postTime)
                 try Task.checkCancellation()
-                guard now() < challenge.expiresAt else { throw IssueIntakeFailure(.expiredChallenge) }
+                guard now() < deadline else { throw IssueIntakeFailure(.expiredChallenge) }
                 try await post(reportID: report.id, body: body)
                 return
             } catch let failure as IssueIntakeFailure {
@@ -135,10 +135,11 @@ struct IssueIntakeClient: Sendable {
         }
     }
 
-    private func fetchChallenge() async throws -> Challenge {
+    private func fetchChallenge() async throws -> (Challenge, deadline: Date) {
         let request = URLRequest(url: Self.baseURL.appending(path: "/v1/challenge"))
         let (data, response) = try await response(for: request)
         guard response.statusCode == 200 else { throw failure(data, response) }
+        let receivedAt = now()
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
@@ -157,8 +158,9 @@ struct IssueIntakeClient: Sendable {
             (0...24).contains(challenge.difficulty)
         else { throw IssueIntakeFailure(.unexpectedResponse) }
 
-        guard now() < challenge.expiresAt else { throw IssueIntakeFailure(.expiredChallenge) }
-        return challenge
+        let serverDate = Self.httpDate(response.value(forHTTPHeaderField: "Date"))
+        let lifetime = serverDate.map { min(max(0, challenge.expiresAt.timeIntervalSince($0)), 300) } ?? 270
+        return (challenge, receivedAt.addingTimeInterval(lifetime))
     }
 
     private func post(reportID: UUID, body: Data) async throws {
@@ -171,7 +173,7 @@ struct IssueIntakeClient: Sendable {
             throw failure(data, response)
         }
         guard let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
-            receipt.ok, receipt.reportId == reportID,
+            receipt.ok, receipt.reportId.lowercased() == reportID.uuidString.lowercased(),
             response.statusCode != 200 || receipt.duplicate == true
         else { throw IssueIntakeFailure(.unexpectedResponse) }
     }
@@ -204,11 +206,16 @@ struct IssueIntakeClient: Sendable {
         if let seconds = Int(value), seconds >= 0 {
             return receivedAt.addingTimeInterval(Double(seconds))
         }
+        return Self.httpDate(value)
+    }
+
+    private static func httpDate(_ header: String?) -> Date? {
+        guard let header else { return nil }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-        return formatter.date(from: value)
+        return formatter.date(from: header.trimmingCharacters(in: .whitespaces))
     }
 
     private struct Challenge: Decodable {
@@ -219,7 +226,7 @@ struct IssueIntakeClient: Sendable {
 
     private struct Receipt: Decodable {
         let ok: Bool
-        let reportId: UUID
+        let reportId: String
         let duplicate: Bool?
     }
 

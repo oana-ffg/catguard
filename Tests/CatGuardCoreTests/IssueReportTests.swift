@@ -22,8 +22,9 @@ struct IssueProofOfWorkTests {
     @Test(arguments: [0, 8, 12])
     func solvesWithPrintableNonce(difficulty: Int) async throws {
         let token = "opaque.challenge"
+        let now = Date(timeIntervalSince1970: 0)
         let nonce = try await IssueProofOfWork.solve(
-            token: token, difficulty: difficulty, expiresAt: Date().addingTimeInterval(30)
+            token: token, difficulty: difficulty, deadline: now.addingTimeInterval(30), now: { now }
         )
         #expect(nonce.utf8.count <= 64)
         #expect(nonce.utf8.allSatisfy { (32...126).contains($0) })
@@ -34,8 +35,9 @@ struct IssueProofOfWorkTests {
     }
 
     @Test func expiredChallengeStopsWork() async {
+        let deadline = Date.distantFuture
         await #expect(throws: IssueIntakeFailure(.expiredChallenge)) {
-            _ = try await IssueProofOfWork.solve(token: "expired", difficulty: 24, expiresAt: .distantPast)
+            _ = try await IssueProofOfWork.solve(token: "expired", difficulty: 0, deadline: deadline, now: { deadline })
         }
     }
 
@@ -43,7 +45,9 @@ struct IssueProofOfWorkTests {
         let task = Task {
             // Gate the call until the test has cancelled the parent.
             while !Task.isCancelled { await Task.yield() }
-            return try await IssueProofOfWork.solve(token: "cancelled", difficulty: 24, expiresAt: .distantFuture)
+            return try await IssueProofOfWork.solve(
+                token: "cancelled", difficulty: 24, deadline: .distantFuture, now: { Date() }
+            )
         }
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }

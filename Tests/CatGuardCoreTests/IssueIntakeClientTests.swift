@@ -34,12 +34,52 @@ struct IssueIntakeClientTests {
     }
 
     @Test func replacesAnExpiredTokenBeforePosting() async throws {
-        let wire = IntakeStub([.challenge("expired", expiresAt: .distantPast), .challenge("fresh"), .receipt(201)])
+        let wire = IntakeStub([
+            .challenge("expired", expiresAt: .distantPast, date: serverDateHeader),
+            .challenge("fresh"), .receipt(201),
+        ])
         try await wire.client().submit(sampleReport())
         let requests = await wire.requests
         #expect(requests.map(\.httpMethod) == ["GET", "GET", "POST"])
         let posted = try reportPayload(requests[2])
         #expect(posted["challengeToken"] as? String == "fresh")
+    }
+
+    @Test(arguments: [-86_400.0, 86_400.0])
+    func submitsWithASkewedClock(offset: TimeInterval) async throws {
+        let clock = serverDate.addingTimeInterval(offset)
+        let wire = IntakeStub([
+            .challenge("token", expiresAt: serverDate.addingTimeInterval(300), date: serverDateHeader),
+            .receipt(201),
+        ])
+        try await wire.client(now: { clock }).submit(sampleReport())
+        #expect(await wire.requests.map(\.httpMethod) == ["GET", "POST"])
+    }
+
+    @Test(arguments: [
+        (serverDateHeader as String?, 42.0, 42.0),
+        (serverDateHeader as String?, 900.0, 300.0),
+        (nil, 900.0, 270.0),
+    ])
+    func refreshesChallengeAtLocalDeadline(date: String?, lifetime: TimeInterval, expected: TimeInterval) async throws {
+        let clock = TestIntakeClock(initial: serverDate.addingTimeInterval(86_400))
+        let initialTime = clock.now()
+        let wire = IntakeStub([
+            .challenge("expired", expiresAt: serverDate.addingTimeInterval(lifetime), date: date),
+            .challenge("fresh"), .receipt(201),
+        ])
+        try await wire.client(now: clock.now).submit(sampleReport()) { postTime in
+            if postTime == initialTime { clock.advance(expected) }
+        }
+        let requests = await wire.requests
+        #expect(requests.map(\.httpMethod) == ["GET", "GET", "POST"])
+        #expect(try reportPayload(#require(requests.last))["challengeToken"] as? String == "fresh")
+    }
+
+    @Test func acceptsLowercaseReportIDInReceipt() async throws {
+        let report = try sampleReport()
+        let wire = IntakeStub([.challenge("token"), .receipt(201, reportID: report.id.uuidString.lowercased())])
+        try await wire.client().submit(report)
     }
 
     @Test func retriesInvalidChallengeOnlyOnce() async throws {
@@ -89,6 +129,17 @@ struct IssueIntakeClientTests {
         #expect(requests.map(\.httpMethod) == ["GET"])
     }
 
+    @Test func parsesRetryAfterHTTPDateBeforeJSONDelay() async throws {
+        let wire = IntakeStub([
+            .problem(429, "rate_limited", retryAfter: "Thu, 01 Jan 1970 00:00:37 GMT", retryAfterSeconds: 100),
+        ])
+        let report = try sampleReport()
+        await #expect(throws: IssueIntakeFailure(.rateLimited, retryAt: serverDate.addingTimeInterval(37))) {
+            try await wire.client(now: { serverDate }).submit(report)
+        }
+        #expect(await wire.requests.map(\.httpMethod) == ["GET"])
+    }
+
     @Test func rejectsInvalidDifficultyOrMismatchedReceipt() async throws {
         let report = try sampleReport()
         let malformed = IntakeStub([.challenge("token", difficulty: 25)])
@@ -97,7 +148,7 @@ struct IssueIntakeClientTests {
         }
         #expect(await malformed.requests.count == 1)
 
-        let wrongReceipt = IntakeStub([.challenge("token"), .receipt(201, reportID: UUID())])
+        let wrongReceipt = IntakeStub([.challenge("token"), .receipt(201, reportID: UUID().uuidString)])
         await #expect(throws: IssueIntakeFailure(.unexpectedResponse)) {
             try await wrongReceipt.client().submit(report)
         }
@@ -245,7 +296,69 @@ struct IssueReportModelTests {
         model.draft.replyTo = "invalid"
         #expect(model.submit() == nil)
         #expect(model.notice?.contains("email address") == true)
+        #expect(!model.showsFallback)
         #expect(await wire.requests.isEmpty)
+    }
+
+    @Test func duplicateBlocksOnlyTheSameDetailsAndOffersNewReport() async throws {
+        let clock = TestIntakeClock()
+        let wire = IntakeStub([
+            .challenge("one"), .problem(429, "duplicate_report", retryAfter: "30"),
+            .challenge("two"), .receipt(201),
+        ])
+        let model = makeModel(wire, clock: clock)
+        model.draft.message = "Tap stopped."
+        await model.submit()?.value
+        #expect(model.isDuplicateReport)
+        #expect(model.showsFallback)
+        #expect(model.blockingMessage(at: clock.now())?.contains("identical report") == true)
+        #expect(model.submit() == nil)
+        #expect(await wire.requests.count == 2)
+
+        model.startNewReport()
+        #expect(model.draft.message.isEmpty)
+        #expect(!model.showsFallback)
+        model.draft.message = "Tap stopped."
+        #expect(model.isDuplicateReport)
+        #expect(model.showsFallback)
+        #expect(model.submit() == nil)
+        model.draft.message = "Another issue."
+        #expect(!model.isDuplicateReport)
+        #expect(model.blockingMessage(at: clock.now()) == nil)
+        await model.submit()?.value
+
+        let posts = try await wire.requests.filter { $0.httpMethod == "POST" }.map(reportPayload)
+        #expect(posts.count == 2)
+        #expect(posts[0]["reportId"] as? String != posts[1]["reportId"] as? String)
+    }
+
+    @Test func cancellingAnInFlightPostPreservesDraftAndRetryID() async throws {
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let wire = IntakeStub([.challenge("one"), .waitForCancellation(signal), .challenge("two"), .receipt(201)])
+        let model = makeModel(wire)
+        model.draft.message = "Tap stopped."
+
+        let task = try #require(model.submit())
+        let completion = Task {
+            await task.value
+            signal.finish()
+        }
+        var iterator = started.makeAsyncIterator()
+        try #require(await iterator.next() != nil)
+        model.cancel()
+        await completion.value
+
+        #expect(!model.isSubmitting)
+        #expect(model.submittedID == nil)
+        #expect(model.draft.message == "Tap stopped.")
+        #expect(model.notice?.contains("check whether it went through") == true)
+        #expect(model.submitTitle == "Retry")
+        #expect(await wire.requests.count == 2)
+        await model.submit()?.value
+
+        let posts = try await wire.requests.filter { $0.httpMethod == "POST" }.map(reportPayload)
+        #expect(posts.count == 2)
+        #expect(posts[0]["reportId"] as? String == posts[1]["reportId"] as? String)
     }
 
     private func makeModel(_ wire: IntakeStub, clock: TestIntakeClock = TestIntakeClock()) -> IssueReportModel {
@@ -256,6 +369,8 @@ struct IssueReportModelTests {
 }
 
 private let reportContext = IssueReportContext(appVersion: "0.2.0", os: "macOS 26.1.0")
+private let serverDate = Date(timeIntervalSince1970: 0)
+private let serverDateHeader = "Thu, 01 Jan 1970 00:00:00 GMT"
 
 private func sampleReport(diagnostics: String? = nil) throws -> IssueReport {
     let details = try IssueReportDetails(
@@ -270,7 +385,11 @@ private func reportPayload(_ request: URLRequest) throws -> [String: Any] {
 }
 
 private struct TestIntakeClock: Sendable {
-    private let time = OSAllocatedUnfairLock(initialState: Date())
+    private let time: OSAllocatedUnfairLock<Date>
+
+    init(initial: Date = Date()) {
+        time = OSAllocatedUnfairLock(initialState: initial)
+    }
 
     func now() -> Date { time.withLock { $0 } }
 
@@ -281,10 +400,11 @@ private struct TestIntakeClock: Sendable {
 
 private actor IntakeStub {
     enum Reply {
-        case challenge(String, difficulty: Int = 0, expiresAt: Date = .distantFuture)
+        case challenge(String, difficulty: Int = 0, expiresAt: Date = .distantFuture, date: String? = nil)
         case problem(Int, String, retryAfter: String? = nil, retryAfterSeconds: Int? = nil)
-        case receipt(Int, reportID: UUID? = nil)
+        case receipt(Int, reportID: String? = nil)
         case offline
+        case waitForCancellation(AsyncStream<Void>.Continuation)
     }
 
     private var replies: [Reply]
@@ -298,15 +418,16 @@ private actor IntakeStub {
         IssueIntakeClient(send: { request in try await self.send(request) }, now: now)
     }
 
-    private func send(_ request: URLRequest) throws -> (Data, URLResponse) {
+    private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
         requests.append(request)
         try #require(!replies.isEmpty, "Unexpected request: \(request)")
         let status: Int
         let json: [String: Any]
         var headers: [String: String] = [:]
         switch replies.removeFirst() {
-        case .challenge(let token, let difficulty, let expiresAt):
+        case .challenge(let token, let difficulty, let expiresAt, let date):
             status = 200
+            headers["Date"] = date
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             json = ["token": token, "difficulty": difficulty, "expiresAt": formatter.string(from: expiresAt)]
@@ -319,12 +440,18 @@ private actor IntakeStub {
         case .receipt(let code, let reportID):
             status = code
             let submitted = try reportPayload(request)
-            let id = try #require(reportID?.uuidString ?? submitted["reportId"] as? String)
+            let id = try #require(reportID ?? submitted["reportId"] as? String)
             var receipt: [String: Any] = ["ok": true, "reportId": id]
             if status == 200 { receipt["duplicate"] = true }
             json = receipt
         case .offline:
             throw URLError(.notConnectedToInternet)
+        case .waitForCancellation(let signal):
+            signal.yield()
+            signal.finish()
+            try await Task.sleep(for: .seconds(10))
+            Issue.record("The request was not cancelled")
+            throw URLError(.timedOut)
         }
 
         let url = try #require(request.url)
