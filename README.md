@@ -78,7 +78,8 @@ Apple Silicon and Intel Macs. Release assets belong on the
 identifies a publisher; it does not prove that globally input-capable software
 is safe. Building an inspected copy remains the recommended path.
 
-Version 0.2.0 uses `com.firefungames.catguard`. Existing installations need the
+CatGuard has used `com.firefungames.catguard` since version 0.2.0. Installations
+from before 0.2.0 need the
 [one-time switchover](docs/releases.md#existing-installation-switchover). The old
 Keychain rescue phrase is retained; denied access blocks protection visibly
 until access is retried or you explicitly save a replacement.
