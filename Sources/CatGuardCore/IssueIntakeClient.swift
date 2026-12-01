@@ -72,6 +72,9 @@ struct IssueIntakeFailure: LocalizedError, Equatable {
 
 struct IssueIntakeClient: Sendable {
     private static let baseURL = URL(string: "https://issue-intake.firefungames.workers.dev")!
+    // The intake protocol issues five-minute challenges. Leave a margin when the server clock is unavailable.
+    private static let challengeLifetime: TimeInterval = 300
+    private static let fallbackChallengeLifetime: TimeInterval = 270
 
     private let send: @Sendable (URLRequest) async throws -> (Data, URLResponse)
     private let now: @Sendable () -> Date
@@ -159,7 +162,9 @@ struct IssueIntakeClient: Sendable {
         else { throw IssueIntakeFailure(.unexpectedResponse) }
 
         let serverDate = Self.httpDate(response.value(forHTTPHeaderField: "Date"))
-        let lifetime = serverDate.map { min(max(0, challenge.expiresAt.timeIntervalSince($0)), 300) } ?? 270
+        let lifetime = serverDate.map {
+            min(max(0, challenge.expiresAt.timeIntervalSince($0)), Self.challengeLifetime)
+        } ?? Self.fallbackChallengeLifetime
         return (challenge, receivedAt.addingTimeInterval(lifetime))
     }
 

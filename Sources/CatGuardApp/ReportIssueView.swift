@@ -131,7 +131,7 @@ struct ReportIssueView: View {
                         }
                     }
                     Spacer()
-                    if model.isDuplicateReport {
+                    if model.isDuplicateReportBlocked(at: date) {
                         Button("New Report", action: startNewReport)
                             .buttonStyle(.borderedProminent)
                     } else {

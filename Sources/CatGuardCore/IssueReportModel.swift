@@ -48,12 +48,12 @@ final class IssueReportModel: ObservableObject {
         return "Send Report"
     }
 
-    var isDuplicateReport: Bool {
-        currentAttempt?.failure?.reason == .duplicateReport
+    func isDuplicateReportBlocked(at date: Date) -> Bool {
+        activeDuplicateFailure(for: currentAttempt, at: date) != nil
     }
 
     var showsFallback: Bool {
-        showsSubmissionFallback || isDuplicateReport
+        showsSubmissionFallback || currentAttempt?.failure?.reason == .duplicateReport
     }
 
     var canRestorePreviousDetails: Bool {
@@ -81,8 +81,8 @@ final class IssueReportModel: ObservableObject {
 
     func blockingMessage(at date: Date) -> String? {
         if let attempt = currentAttempt {
-            if attempt.failure?.reason == .duplicateReport {
-                return attempt.failure?.localizedDescription
+            if let duplicate = activeDuplicateFailure(for: attempt, at: date) {
+                return duplicate.localizedDescription
             }
             if let deadline = retryDeadline(for: attempt), date >= deadline {
                 return IssueIntakeFailure(.retryWindowExpired).localizedDescription
@@ -107,7 +107,10 @@ final class IssueReportModel: ObservableObject {
             details = try IssueReportDetails(draft: draft, context: context)
         } catch {
             notice = error.localizedDescription
-            showsSubmissionFallback = false
+            switch error as? IssueReportValidation {
+            case .appVersion, .os: showsSubmissionFallback = true
+            default: break
+            }
             return nil
         }
 
@@ -170,7 +173,7 @@ final class IssueReportModel: ObservableObject {
     }
 
     func startNewReport() {
-        guard task == nil, submittedID != nil || isDuplicateReport else { return }
+        guard task == nil, submittedID != nil || currentAttempt?.failure?.reason == .duplicateReport else { return }
         if submittedID != nil { attempts.removeAll() }
         draft = IssueReportDraft()
         lastAttemptIndex = nil
@@ -206,5 +209,13 @@ final class IssueReportModel: ObservableObject {
 
     private func retryDeadline(for attempt: Attempt) -> Date? {
         attempt.firstPostAt?.addingTimeInterval(Self.retryWindow)
+    }
+
+    // A duplicate response blocks only the matching payload during the server's cooldown.
+    private func activeDuplicateFailure(for attempt: Attempt?, at date: Date) -> IssueIntakeFailure? {
+        guard let failure = attempt?.failure, failure.reason == .duplicateReport,
+            date < (failure.retryAt ?? .distantFuture)
+        else { return nil }
+        return failure
     }
 }

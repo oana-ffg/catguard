@@ -60,20 +60,25 @@ struct IssueIntakeClientTests {
         (serverDateHeader as String?, 42.0, 42.0),
         (serverDateHeader as String?, 900.0, 300.0),
         (nil, 900.0, 270.0),
-    ])
-    func refreshesChallengeAtLocalDeadline(date: String?, lifetime: TimeInterval, expected: TimeInterval) async throws {
+    ], [false, true])
+    func honorsLocalDeadline(
+        scenario: (date: String?, lifetime: TimeInterval, expected: TimeInterval), atDeadline: Bool
+    ) async throws {
+        let (date, lifetime, expected) = scenario
         let clock = TestIntakeClock(initial: serverDate.addingTimeInterval(86_400))
         let initialTime = clock.now()
-        let wire = IntakeStub([
-            .challenge("expired", expiresAt: serverDate.addingTimeInterval(lifetime), date: date),
-            .challenge("fresh"), .receipt(201),
-        ])
+        var replies: [IntakeStub.Reply] = [
+            .challenge("first", expiresAt: serverDate.addingTimeInterval(lifetime), date: date),
+        ]
+        if atDeadline { replies.append(.challenge("fresh")) }
+        replies.append(.receipt(201))
+        let wire = IntakeStub(replies)
         try await wire.client(now: clock.now).submit(sampleReport()) { postTime in
-            if postTime == initialTime { clock.advance(expected) }
+            if postTime == initialTime { clock.advance(expected - (atDeadline ? 0 : 1)) }
         }
         let requests = await wire.requests
-        #expect(requests.map(\.httpMethod) == ["GET", "GET", "POST"])
-        #expect(try reportPayload(#require(requests.last))["challengeToken"] as? String == "fresh")
+        #expect(requests.map(\.httpMethod) == (atDeadline ? ["GET", "GET", "POST"] : ["GET", "POST"]))
+        #expect(try reportPayload(#require(requests.last))["challengeToken"] as? String == (atDeadline ? "fresh" : "first"))
     }
 
     @Test func acceptsLowercaseReportIDInReceipt() async throws {
@@ -300,6 +305,37 @@ struct IssueReportModelTests {
         #expect(await wire.requests.isEmpty)
     }
 
+    @Test func invalidInputKeepsFallbackAfterSubmissionFailure() async {
+        let wire = IntakeStub([.offline])
+        let model = makeModel(wire)
+        model.draft.message = "Tap stopped."
+        await model.submit()?.value
+        #expect(model.showsFallback)
+
+        model.draft.replyTo = "invalid"
+        #expect(model.submit() == nil)
+        #expect(model.notice?.contains("email address") == true)
+        #expect(model.showsFallback)
+        #expect(await wire.requests.count == 1)
+    }
+
+    @Test(arguments: [
+        ("", "macOS 26.1.0", IssueReportValidation.appVersion),
+        ("0.2.0", "macOS\n26.1.0", .os),
+    ])
+    func unavailableAppMetadataOffersFallback(appVersion: String, os: String, error: IssueReportValidation) async {
+        let wire = IntakeStub([])
+        let model = IssueReportModel(
+            context: IssueReportContext(appVersion: appVersion, os: os), client: wire.client()
+        )
+        model.draft.message = "Tap stopped."
+
+        #expect(model.submit() == nil)
+        #expect(model.notice == error.localizedDescription)
+        #expect(model.showsFallback)
+        #expect(await wire.requests.isEmpty)
+    }
+
     @Test func duplicateBlocksOnlyTheSameDetailsAndOffersNewReport() async throws {
         let clock = TestIntakeClock()
         let wire = IntakeStub([
@@ -309,7 +345,7 @@ struct IssueReportModelTests {
         let model = makeModel(wire, clock: clock)
         model.draft.message = "Tap stopped."
         await model.submit()?.value
-        #expect(model.isDuplicateReport)
+        #expect(model.isDuplicateReportBlocked(at: clock.now()))
         #expect(model.showsFallback)
         #expect(model.blockingMessage(at: clock.now())?.contains("identical report") == true)
         #expect(model.submit() == nil)
@@ -319,17 +355,43 @@ struct IssueReportModelTests {
         #expect(model.draft.message.isEmpty)
         #expect(!model.showsFallback)
         model.draft.message = "Tap stopped."
-        #expect(model.isDuplicateReport)
+        #expect(model.isDuplicateReportBlocked(at: clock.now()))
         #expect(model.showsFallback)
         #expect(model.submit() == nil)
         model.draft.message = "Another issue."
-        #expect(!model.isDuplicateReport)
+        #expect(!model.isDuplicateReportBlocked(at: clock.now()))
         #expect(model.blockingMessage(at: clock.now()) == nil)
         await model.submit()?.value
 
         let posts = try await wire.requests.filter { $0.httpMethod == "POST" }.map(reportPayload)
         #expect(posts.count == 2)
         #expect(posts[0]["reportId"] as? String != posts[1]["reportId"] as? String)
+    }
+
+    @Test func duplicateCanBeRetriedManuallyAfterCooldown() async throws {
+        let clock = TestIntakeClock()
+        let wire = IntakeStub([
+            .challenge("one"), .problem(429, "duplicate_report", retryAfter: "30"),
+            .challenge("two"), .receipt(201),
+        ])
+        let model = makeModel(wire, clock: clock)
+        model.draft.message = "Tap stopped."
+        await model.submit()?.value
+
+        #expect(model.availabilityChanges(from: clock.now()).contains(clock.now().addingTimeInterval(30)))
+        clock.advance(29)
+        #expect(model.isDuplicateReportBlocked(at: clock.now()))
+        #expect(model.submit() == nil)
+        clock.advance(1)
+        #expect(!model.isDuplicateReportBlocked(at: clock.now()))
+        #expect(model.blockingMessage(at: clock.now()) == nil)
+        #expect(await wire.requests.count == 2)
+
+        await model.submit()?.value
+        let posts = try await wire.requests.filter { $0.httpMethod == "POST" }.map(reportPayload)
+        #expect(posts.count == 2)
+        #expect(posts[0]["reportId"] as? String == posts[1]["reportId"] as? String)
+        #expect(posts[1]["challengeToken"] as? String == "two")
     }
 
     @Test func cancellingAnInFlightPostPreservesDraftAndRetryID() async throws {
