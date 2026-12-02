@@ -33,7 +33,7 @@ final class StatusItemController: NSObject {
 
         coordinator.$protectionState
             .combineLatest(coordinator.$focusMonitoringUnavailable)
-            // Focus polling republishes unchanged values; redraw only when the status changes.
+            // The coordinator skips equal writes; this guards the redraw against any that slip through.
             .removeDuplicates { previous, current in
                 previous.0 == current.0 && previous.1 == current.1
             }
@@ -80,8 +80,12 @@ final class StatusItemController: NSObject {
             manualItem.isEnabled = false
             menu.addItem(manualItem)
             if case .unavailable = coordinator.protectionState {
+                let title =
+                    coordinator.rescuePhraseIssue != nil
+                    ? "Manual arm remains latched; open Settings to restore rescue phrase access"
+                    : "Manual arm remains latched; CatGuard will retry automatically"
                 let retryItem = NSMenuItem(
-                    title: "Manual arm remains latched; CatGuard will retry automatically",
+                    title: title,
                     action: nil,
                     keyEquivalent: ""
                 )

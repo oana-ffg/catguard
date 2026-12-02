@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var settingsWindowController: NSWindowController?
     private var aboutWindowController: NSWindowController?
     private var reportWindowController: NSWindowController?
+    /// Outlives its window so closing Report Issue keeps the draft and retry state.
     private var reportModel: IssueReportModel?
     private var isFinishingTermination = false
 
@@ -79,30 +80,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showReportIssue() {
         if reportWindowController == nil {
-            let os = ProcessInfo.processInfo.operatingSystemVersion
-            let context = IssueReportContext(
-                appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
-                os: "macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
-            )
-            let model = IssueReportModel(context: context, client: .live())
-            let controller = makeWindowController(
+            let model = reportModel ?? makeReportModel()
+            reportModel = model
+            reportWindowController = makeWindowController(
                 title: "Report Issue",
                 width: 600,
                 height: 640,
                 rootView: ReportIssueView(model: model) { [weak self] in
-                    self?.coordinator.issueDiagnostics(context: context).preview()
+                    self?.coordinator.issueDiagnostics(context: model.context).preview()
                 }
             )
-            controller.window?.delegate = self
-            reportModel = model
-            reportWindowController = controller
         }
         show(reportWindowController)
     }
 
+    private func makeReportModel() -> IssueReportModel {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let context = IssueReportContext(
+            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+            os: "macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+        )
+        return IssueReportModel(context: context, client: .live())
+    }
+
+    /// Closed windows are released rather than hidden: a hidden SwiftUI view
+    /// still observes its model and accumulates observation state it never drains.
     func windowWillClose(_ notification: Notification) {
-        if let window = notification.object as? NSWindow, window === reportWindowController?.window {
+        guard let window = notification.object as? NSWindow else { return }
+        window.delegate = nil
+        if window === settingsWindowController?.window {
+            settingsWindowController = nil
+        } else if window === aboutWindowController?.window {
+            aboutWindowController = nil
+        } else if window === reportWindowController?.window {
             reportModel?.cancel()
+            reportWindowController = nil
         }
     }
 
@@ -119,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             defer: false
         )
         window.title = title
+        window.delegate = self
         window.contentViewController = NSHostingController(rootView: rootView)
         window.center()
         window.isReleasedWhenClosed = false

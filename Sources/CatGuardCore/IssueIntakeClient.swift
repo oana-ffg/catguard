@@ -87,7 +87,9 @@ struct IssueIntakeClient: Sendable {
         self.now = now
     }
 
-    static func live() -> Self {
+    /// A session retains its delegate until invalidated, so every client shares
+    /// one app-lifetime session instead of leaking one per `live()` call.
+    private static let liveSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
@@ -95,8 +97,11 @@ struct IssueIntakeClient: Sendable {
         configuration.urlCache = nil
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 45
-        let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
-        return Self { request in try await session.data(for: request) }
+        return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+    }()
+
+    static func live() -> Self {
+        Self { request in try await liveSession.data(for: request) }
     }
 
     func submit(

@@ -105,6 +105,60 @@ struct GuardMaintenanceSchedulerTests {
     }
 }
 
+@Suite("Unavailable guard recovery")
+struct GuardRecoveryPolicyTests {
+    private let lastRetry: TimeInterval = 1_000
+
+    @Test("A rescue-phrase issue is never retried, so it cannot schedule a zero-second loop")
+    func rescuePhraseBlocksRetry() {
+        let state = ProtectionState.unavailable("Keychain unreadable")
+        for lastRetry in [nil, Optional(lastRetry)] {
+            #expect(
+                GuardRecoveryPolicy.unavailableRetryDelay(
+                    state, rescuePhraseBlocked: true, lastRetry: lastRetry, now: self.lastRetry
+                ) == nil
+            )
+        }
+        #expect(!GuardRecoveryPolicy.needsHealthTimer(state, rescuePhraseBlocked: true))
+    }
+
+    @Test("A permission or tap failure retries ten seconds after the last attempt")
+    func permissionFailureRetries() {
+        let state = ProtectionState.unavailable("Input Monitoring is off")
+        #expect(
+            GuardRecoveryPolicy.unavailableRetryDelay(
+                state, rescuePhraseBlocked: false, lastRetry: nil, now: lastRetry
+            ) == 0
+        )
+        for (elapsed, expected) in [(-500.0, 10.0), (0.0, 10.0), (4.0, 6.0), (10.0, 0.0), (25.0, 0.0)] {
+            #expect(
+                GuardRecoveryPolicy.unavailableRetryDelay(
+                    state,
+                    rescuePhraseBlocked: false,
+                    lastRetry: lastRetry,
+                    now: lastRetry + elapsed
+                ) == expected
+            )
+        }
+        #expect(GuardRecoveryPolicy.needsHealthTimer(state, rescuePhraseBlocked: false))
+    }
+
+    @Test("Only guarding and recoverable failures need the health timer or a retry")
+    func otherStates() {
+        #expect(GuardRecoveryPolicy.needsHealthTimer(.guarded, rescuePhraseBlocked: false))
+        for state in [ProtectionState.inputActive, .bypassed(.circle), .guarded] {
+            #expect(
+                GuardRecoveryPolicy.unavailableRetryDelay(
+                    state, rescuePhraseBlocked: false, lastRetry: nil, now: lastRetry
+                ) == nil
+            )
+        }
+        for state in [ProtectionState.inputActive, .bypassed(.rescuePhrase)] {
+            #expect(!GuardRecoveryPolicy.needsHealthTimer(state, rescuePhraseBlocked: false))
+        }
+    }
+}
+
 @MainActor
 private final class MaintenanceTestClock {
     var time: TimeInterval = 0

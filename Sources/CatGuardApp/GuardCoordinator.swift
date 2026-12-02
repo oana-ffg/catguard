@@ -11,10 +11,7 @@ final class GuardCoordinator: ObservableObject {
             if protectionState.diagnosticState != oldValue.diagnosticState {
                 diagnosticLog.record(.protectionChanged(protectionState.diagnosticState))
             }
-            if protectionState != oldValue {
-                scheduleMaintenance()
-                updateHealthTimer()
-            }
+            if protectionState != oldValue { replanRecovery() }
         }
     }
     @Published private var activationReasons = GuardActivationReasons()
@@ -31,7 +28,11 @@ final class GuardCoordinator: ObservableObject {
         }
     }
     @Published var rescuePhraseDraft = RescuePhrase.default.value
-    @Published private(set) var rescuePhraseIssue: String?
+    @Published private(set) var rescuePhraseIssue: String? {
+        didSet {
+            if rescuePhraseIssue != oldValue { replanRecovery() }
+        }
+    }
     @Published private(set) var settingsMessage: String?
     @Published private(set) var focusMonitoringIssue: String?
     @Published private(set) var focusMonitoringUnavailable = false
@@ -88,7 +89,7 @@ final class GuardCoordinator: ObservableObject {
     var onUpdateSafetyChanged: (() -> Void)?
     private var healthTimer: Timer?
     private static let healthCheckInterval: TimeInterval = 30
-    private var lastUnavailableRetry = Date.distantPast
+    private var lastUnavailableRetry: TimeInterval?
 
     init(defaults: UserDefaults = .standard, keychain: KeychainStore = KeychainStore()) {
         self.defaults = defaults
@@ -106,35 +107,43 @@ final class GuardCoordinator: ObservableObject {
     func loadRescuePhrase() {
         do {
             savedRescuePhrase = try RescuePhraseLoader.load(read: keychain.read, write: keychain.write)
-            rescuePhraseDraft = savedRescuePhrase.value
-            rescuePhraseIssue = nil
+            setIfChanged(\.rescuePhraseDraft, to: savedRescuePhrase.value)
+            setIfChanged(\.rescuePhraseIssue, to: nil)
             if isRunning {
-                if activationReasons.shouldGuard { arm() }
-                else { protectionState = .inputActive }
+                if activationReasons.shouldGuard {
+                    arm()
+                } else {
+                    do {
+                        try inputGuard.start(requestPermissions: false)
+                        setIfChanged(\.protectionState, to: .inputActive)
+                    } catch {
+                        enterRecoverableUnavailable(error)
+                    }
+                }
             }
         } catch {
-            rescuePhraseDraft = ""
+            setIfChanged(\.rescuePhraseDraft, to: "")
             let issue = "Protection is unavailable until the saved rescue phrase can be read or explicitly replaced. Retry Keychain access in Settings. \(error.localizedDescription)"
-            rescuePhraseIssue = issue
+            setIfChanged(\.rescuePhraseIssue, to: issue)
             inputGuard.setInactive()
-            protectionState = .unavailable(issue)
+            setIfChanged(\.protectionState, to: .unavailable(issue))
         }
     }
 
     func start(requestNotificationAuthorization: Bool) {
         guard !isRunning else { return }
         isRunning = true
-        launchAtLogin = loginItem.isEnabled
+        setIfChanged(\.launchAtLogin, to: loginItem.isEnabled)
         focusMonitor.start()
         observeFocusChanges()
 
         if let rescuePhraseIssue {
-            protectionState = .unavailable(rescuePhraseIssue)
+            setIfChanged(\.protectionState, to: .unavailable(rescuePhraseIssue))
         } else {
             do {
                 try inputGuard.start()
             } catch {
-                protectionState = .unavailable(error.localizedDescription)
+                enterRecoverableUnavailable(error)
             }
         }
 
@@ -142,18 +151,34 @@ final class GuardCoordinator: ObservableObject {
             await self?.prepareNotifications(requestAuthorizationIfNeeded: requestNotificationAuthorization)
         }
 
-        updateHealthTimer()
+        replanRecovery()
+    }
+
+    /// Writes a published property only when its value changes. `@Published`
+    /// emits `objectWillChange` on every assignment, even an equal one, and each
+    /// emission invalidates every observing view. Polling paths reassign the same
+    /// values repeatedly, so unconditional writes cause needless SwiftUI work.
+    private func setIfChanged<Value: Equatable>(
+        _ keyPath: ReferenceWritableKeyPath<GuardCoordinator, Value>,
+        to newValue: Value
+    ) {
+        guard self[keyPath: keyPath] != newValue else { return }
+        self[keyPath: keyPath] = newValue
+    }
+
+    /// Both recovery drivers depend on `protectionState` and `rescuePhraseIssue`.
+    private func replanRecovery() {
         scheduleMaintenance()
+        updateHealthTimer()
     }
 
     /// Independent of the maintenance scheduler, which waits on Focus queries.
     /// Runs only while the tap is supposed to guard, or is being retried.
     private func updateHealthTimer() {
-        let needed: Bool
-        switch protectionState {
-        case .guarded, .unavailable: needed = isRunning
-        default: needed = false
-        }
+        let needed = isRunning && GuardRecoveryPolicy.needsHealthTimer(
+            protectionState,
+            rescuePhraseBlocked: rescuePhraseIssue != nil
+        )
         guard needed != (healthTimer != nil) else { return }
         healthTimer?.invalidate()
         healthTimer = nil
@@ -172,15 +197,14 @@ final class GuardCoordinator: ObservableObject {
 
     private func scheduleMaintenance() {
         guard isRunning else { return }
-        let retryDelay: TimeInterval?
-        if case .unavailable = protectionState {
-            retryDelay = max(0, 10 - Date().timeIntervalSince(lastUnavailableRetry))
-        } else {
-            retryDelay = nil
-        }
         maintenance.schedule(
             focusRefreshDelay: focusMonitor.nextRefreshDelay,
-            guardRetryDelay: retryDelay,
+            guardRetryDelay: GuardRecoveryPolicy.unavailableRetryDelay(
+                protectionState,
+                rescuePhraseBlocked: rescuePhraseIssue != nil,
+                lastRetry: lastUnavailableRetry,
+                now: ProcessInfo.processInfo.systemUptime
+            ),
             isBypassed: protectionState.isBypassed
         ) { [weak self] in
             guard let self, self.isRunning else { return }
@@ -225,50 +249,54 @@ final class GuardCoordinator: ObservableObject {
         )
     }
 
-    func reportUpdateIssue(_ message: String) { settingsMessage = message }
+    func reportUpdateIssue(_ message: String) { setIfChanged(\.settingsMessage, to: message) }
 
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
             try loginItem.setEnabled(enabled)
-            launchAtLogin = loginItem.isEnabled
-            settingsMessage = nil
+            setIfChanged(\.settingsMessage, to: nil)
         } catch {
-            launchAtLogin = loginItem.isEnabled
-            settingsMessage = error.localizedDescription
+            setIfChanged(\.settingsMessage, to: error.localizedDescription)
         }
+        // Publish even an unchanged value: the toggle has already flipped and must
+        // snap back when registration fails or still awaits approval.
+        launchAtLogin = loginItem.isEnabled
     }
 
     func requestNotificationAuthorization() async {
         do {
             _ = try await notifier.requestAuthorization()
-            settingsMessage = nil
+            setIfChanged(\.settingsMessage, to: nil)
         } catch {
-            settingsMessage = "Notification permission could not be requested: \(error.localizedDescription)"
+            setIfChanged(
+                \.settingsMessage,
+                to: "Notification permission could not be requested: \(error.localizedDescription)"
+            )
         }
         await refreshNotificationAuthorizationStatus()
     }
 
     func saveRescuePhrase() {
         guard let phrase = RescuePhrase(rescuePhraseDraft) else {
-            settingsMessage = "The rescue phrase must contain 4–32 English letters with no spaces."
+            setIfChanged(\.settingsMessage, to: "The rescue phrase must contain 4–32 English letters with no spaces.")
             return
         }
 
         do {
             try keychain.write(phrase.value)
             savedRescuePhrase = phrase
-            rescuePhraseIssue = nil
-            rescuePhraseDraft = phrase.value
+            setIfChanged(\.rescuePhraseIssue, to: nil)
+            setIfChanged(\.rescuePhraseDraft, to: phrase.value)
             if protectionState == .guarded {
                 inputGuard.setGuarded(
                     circleEnabled: circleEnabled,
                     rescuePhrase: savedRescuePhrase
                 )
             }
-            settingsMessage = "Rescue phrase saved in Keychain."
+            setIfChanged(\.settingsMessage, to: "Rescue phrase saved in Keychain.")
             if activationReasons.shouldGuard { arm() }
         } catch {
-            settingsMessage = error.localizedDescription
+            setIfChanged(\.settingsMessage, to: error.localizedDescription)
         }
     }
 
@@ -276,23 +304,23 @@ final class GuardCoordinator: ObservableObject {
         defer { updateSafetyChanged() }
         guard activationReasons.shouldGuard, protectionState == .guarded else { return }
         session.recordBypass(at: Date())
-        _ = activationReasons.clearManualArm()
+        _ = updateActivationReasons { $0.clearManualArm() }
 
         if focusActive {
             inputGuard.setBypassed()
             bypassIdleTimer.begin(at: Date())
-            protectionState = .bypassed(trigger)
+            setIfChanged(\.protectionState, to: .bypassed(trigger))
         } else {
             inputGuard.setInactive()
-            protectionState = .inputActive
+            setIfChanged(\.protectionState, to: .inputActive)
             endSession()
         }
     }
 
     func activateManualGuard() {
         defer { updateSafetyChanged() }
-        let transition = activationReasons.latchManualArm()
-        settingsMessage = "Manual arm latched until a circle or the rescue phrase bypasses it."
+        let transition = updateActivationReasons { $0.latchManualArm() }
+        setIfChanged(\.settingsMessage, to: "Manual arm latched until a circle or the rescue phrase bypasses it.")
         if transition == .activated {
             session.begin()
         }
@@ -315,24 +343,28 @@ final class GuardCoordinator: ObservableObject {
         switch update {
         case .state(let enabled):
             updateGate.focusStateKnown = true
-            focusMonitoringIssue = nil
-            focusMonitoringUnavailable = false
+            setIfChanged(\.focusMonitoringIssue, to: nil)
+            setIfChanged(\.focusMonitoringUnavailable, to: false)
             applyFocusState(enabled)
-        case .failure(let attempts, let shouldFailOpen, let message):
+        case .failure(_, let shouldFailOpen, let message):
             diagnosticLog.record(.focusCheckFailed(unavailable: shouldFailOpen))
             updateGate.focusStateKnown = false
-            focusMonitoringUnavailable = shouldFailOpen
+            setIfChanged(\.focusMonitoringUnavailable, to: shouldFailOpen)
             if shouldFailOpen {
                 applyFocusState(false)
                 let protectionSummary =
                     manualArmActive
                     ? "The manual-arm latch remains in effect."
                     : "Input is being left active until Focus monitoring recovers."
-                focusMonitoringIssue =
-                    "CatGuard could not determine the Focus state after \(attempts) attempts. \(protectionSummary) \(message)"
+                setIfChanged(
+                    \.focusMonitoringIssue,
+                    to: "CatGuard could not determine the Focus state after repeated attempts. \(protectionSummary) \(message)"
+                )
             } else {
-                focusMonitoringIssue =
-                    "A Focus status check failed. CatGuard is preserving the last known state and will retry. \(message)"
+                setIfChanged(
+                    \.focusMonitoringIssue,
+                    to: "A Focus status check failed. CatGuard is preserving the last known state and will retry. \(message)"
+                )
             }
         }
     }
@@ -340,7 +372,7 @@ final class GuardCoordinator: ObservableObject {
     private func applyFocusState(_ enabled: Bool) {
         guard enabled != focusActive else { return }
         diagnosticLog.record(.focusChanged(active: enabled))
-        let transition = activationReasons.setFocusActive(enabled)
+        let transition = updateActivationReasons { $0.setFocusActive(enabled) }
         switch transition {
         case .activated:
             session.begin()
@@ -357,7 +389,7 @@ final class GuardCoordinator: ObservableObject {
         guard activationReasons.shouldGuard else { return }
         if let rescuePhraseIssue {
             inputGuard.setInactive()
-            protectionState = .unavailable(rescuePhraseIssue)
+            setIfChanged(\.protectionState, to: .unavailable(rescuePhraseIssue))
             return
         }
         do {
@@ -366,29 +398,53 @@ final class GuardCoordinator: ObservableObject {
                 circleEnabled: circleEnabled,
                 rescuePhrase: savedRescuePhrase
             )
-            protectionState = .guarded
+            setIfChanged(\.protectionState, to: .guarded)
         } catch {
             inputGuard.setInactive()
-            protectionState = .unavailable(error.localizedDescription)
+            enterRecoverableUnavailable(error)
         }
+    }
+
+    /// A permission or event-tap failure. The retry clock starts first because
+    /// the state change replans maintenance from it.
+    private func enterRecoverableUnavailable(_ error: Error) {
+        lastUnavailableRetry = ProcessInfo.processInfo.systemUptime
+        setIfChanged(\.protectionState, to: .unavailable(error.localizedDescription))
+    }
+
+    /// Mutates a copy so a no-op change does not publish.
+    private func updateActivationReasons(
+        _ change: (inout GuardActivationReasons) -> GuardActivationReasons.Transition
+    ) -> GuardActivationReasons.Transition {
+        var reasons = activationReasons
+        let transition = change(&reasons)
+        setIfChanged(\.activationReasons, to: reasons)
+        return transition
     }
 
     private func endSession() {
         inputGuard.setInactive()
         bypassIdleTimer.reset()
-        protectionState = .inputActive
+        if let rescuePhraseIssue {
+            setIfChanged(\.protectionState, to: .unavailable(rescuePhraseIssue))
+        } else {
+            setIfChanged(\.protectionState, to: .inputActive)
+        }
 
         guard let report = session.end() else { return }
         Task { [weak self] in
             guard let self else { return }
             let authorizationStatus = await notifier.authorizationStatus()
-            notificationAuthorizationStatus = authorizationStatus
+            setIfChanged(\.notificationAuthorizationStatus, to: authorizationStatus)
             guard authorizationStatus == .enabled else { return }
 
             do {
                 try await notifier.notify(report: report)
             } catch {
-                settingsMessage = "The session report could not be delivered: \(error.localizedDescription)"
+                setIfChanged(
+                    \.settingsMessage,
+                    to: "The session report could not be delivered: \(error.localizedDescription)"
+                )
             }
         }
     }
@@ -402,14 +458,16 @@ final class GuardCoordinator: ObservableObject {
     }
 
     private func refreshNotificationAuthorizationStatus() async {
-        notificationAuthorizationStatus = await notifier.authorizationStatus()
+        setIfChanged(\.notificationAuthorizationStatus, to: await notifier.authorizationStatus())
     }
 
     private func retryUnavailableGuardIfNeeded() {
-        guard case .unavailable = protectionState, rescuePhraseIssue == nil else { return }
-        let now = Date()
-        guard now.timeIntervalSince(lastUnavailableRetry) >= 10 else { return }
-        lastUnavailableRetry = now
+        guard GuardRecoveryPolicy.unavailableRetryDelay(
+            protectionState,
+            rescuePhraseBlocked: rescuePhraseIssue != nil,
+            lastRetry: lastUnavailableRetry,
+            now: ProcessInfo.processInfo.systemUptime
+        ) == 0 else { return }
 
         do {
             try inputGuard.start(requestPermissions: false)
@@ -418,12 +476,12 @@ final class GuardCoordinator: ObservableObject {
                     circleEnabled: circleEnabled,
                     rescuePhrase: savedRescuePhrase
                 )
-                protectionState = .guarded
+                setIfChanged(\.protectionState, to: .guarded)
             } else {
-                protectionState = .inputActive
+                setIfChanged(\.protectionState, to: .inputActive)
             }
         } catch {
-            protectionState = .unavailable(error.localizedDescription)
+            enterRecoverableUnavailable(error)
         }
     }
 
@@ -439,8 +497,7 @@ final class GuardCoordinator: ObservableObject {
             try inputGuard.checkHealth()
         } catch {
             inputGuard.stop()
-            protectionState = .unavailable(error.localizedDescription)
-            lastUnavailableRetry = Date()
+            enterRecoverableUnavailable(error)
         }
     }
 

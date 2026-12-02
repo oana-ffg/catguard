@@ -71,9 +71,11 @@ independent 30-second timer (5 s tolerance) checks both non-prompting permission
 preflights, `CFMachPortIsValid`, and `CGEvent.tapIsEnabled`, even while a Focus
 query is suspended. It does not run while input is simply active: arming
 rechecks the tap before guarding. Failed re-enable,
-revocation, or invalidation tears down the tap and shows orange. Recovery retries
-every ten seconds without requesting permissions. Restoring permissions allows
-the intended guard policy to resume.
+revocation, or invalidation tears down the tap and shows orange. Permission and
+tap failures retry every ten seconds without requesting permissions, and
+restoring permissions allows the intended guard policy to resume. Rescue-phrase
+Keychain failures also show orange, but are never retried automatically; they
+wait for explicit user recovery in Settings.
 
 Circle and rescue-phrase callbacks are latched so one gesture cannot issue
 duplicate bypasses. The rescue phrase is matched from physical ANSI positions,
