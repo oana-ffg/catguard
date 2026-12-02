@@ -1,6 +1,6 @@
 # Local signed releases
 
-CatGuard 0.3.0 (build 3) uses `com.firefungames.catguard`, Developer ID, hardened
+CatGuard 0.3.1 (build 4) uses `com.firefungames.catguard`, Developer ID, hardened
 runtime, notarization and Sparkle 2.8.1. It runs on macOS 14+ on Apple Silicon and
 Intel. Choose **Report Issue…** in CatGuard or use
 [GitHub Issues](https://github.com/oana-ffg/catguard/issues) for help. Inspect or
@@ -55,7 +55,7 @@ entitlements. The app and DMG receive separate accepted notarization submissions
 and stapled tickets. The exact extracted updater ZIP is independently checked
 with codesign, Gatekeeper and stapler.
 
-Outputs: stapled `CatGuard.app`, `CatGuard-0.3.0.dmg`, `CatGuard-0.3.0.zip`,
+Outputs: stapled `CatGuard.app`, `CatGuard-0.3.1.dmg`, `CatGuard-0.3.1.zip`,
 `appcast.xml`, detached `appcast.xml.ed25519`, notarization receipts and
 `verification.json`. Sparkle 2.8.1 consumes the signed ZIP enclosure in the
 appcast; the detached signature additionally authenticates the feed bytes for
@@ -63,7 +63,7 @@ publisher verification. Do not claim Sparkle 2.8.1 verifies the detached feed.
 Nothing is uploaded, pushed, installed or launched.
 
 After review and owner approval, the parent publishes a new GitHub release
-`v0.3.0` from the exact reviewed main commit and attaches the DMG, ZIP and appcast
+`v0.3.1` from the exact reviewed main commit and attaches the DMG, ZIP and appcast
 assets (including the optional detached feed signature). The feed URL is
 `https://github.com/oana-ffg/catguard/releases/latest/download/appcast.xml`.
 Do not replace assets of a published version. Increment both version and build
