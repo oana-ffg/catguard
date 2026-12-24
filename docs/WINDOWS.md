@@ -51,6 +51,57 @@ system-tray application with full feature parity with the macOS app.
   exact proof-of-work `https://issue-intake.firefungames.workers.dev` issue
   submission flow with allowlisted-only diagnostics preview.
 
+## Behavior Specific to Windows
+
+- **No Focus:** Windows has no equivalent of a Focus Filter, so `focusActive` is
+  always `false`. Manual Arm is the only local activation reason, and enabled
+  outgoing webhook targets always follow it.
+- **Hooks only while needed:** The hooks are installed when guarding starts and
+  removed when it ends, so an idle CatGuard adds no input latency. During a
+  bypass they stay installed to notice physical activity. Raw Input is only
+  registered while guarded with the circle bypass enabled.
+- **Hook renewal:** Windows silently removes low-level hooks that respond too
+  slowly. CatGuard replaces them every 30 seconds while they are installed, and
+  after waking from sleep.
+- **Rescue gestures act on the hook thread:** A completed circle or rescue phrase
+  opens input before the rest of the app hears about it, so a stalled app cannot
+  keep blocking.
+- **Held keys:** The release of a key or button that was already down when
+  guarding began is let through, so that a modifier cannot get stuck.
+- **Ambiguous raw motion:** Raw Input reports neither a device for `SendInput`
+  motion nor for some touchpads. Such motion is ignored there and taken from the
+  mouse hook, which marks synthetic events. The hook only sees motion up to the
+  screen edge, so circles on those touchpads need some room around the cursor.
+- **Windows Firewall:** Enabling incoming webhooks opens a listening socket, and
+  Windows asks once whether to allow it. Allow private networks only.
+- **Crashes:** A crash ends the process, which restores input. A separate process
+  then shows a notification with the source location and nothing else.
+
+## Source Layout, Build & Tests
+
+- `windows/catguard-core`: all decisions, without any Win32. The coordinator,
+  input policy, webhooks, issue reports, and update verification are tested here.
+- `windows/catguard-app`: the Win32 adapters, windows, and updater. Its build
+  script takes the version, build number, and update key from
+  `Config/CatGuard-Info.plist`, so both platforms always agree.
+
+With Rust and the Visual Studio C++ Build Tools installed, in `windows/`:
+
+```powershell
+cargo test
+cargo build --release    # target\release\CatGuard.exe
+```
+
+The tests never install a hook and only listen on the loopback interface.
+`cargo run -p catguard-app --example ui_snapshot -- <directory>` renders every
+window to PNG files without showing them on the desktop.
+
+`catguard-win-hid-test.exe` checks how a PC marks physical and synthetic input.
+It blocks nothing, ends after at most ten seconds, and prints only event counts.
+It observes all input while it runs and sends an F24 key press and a one-pixel
+mouse movement, so it requires `--consent-to-live-input-test` from whoever is
+using the PC.
+
 ## Unsigned Binaries & Ed25519 Auto-Updater
 
 Windows builds are distributed unsigned (no paid Authenticode certificate),

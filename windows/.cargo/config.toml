@@ -1,0 +1,3 @@
+# CatGuard ships as one file, so it must not need the Visual C++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

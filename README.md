@@ -65,7 +65,15 @@ events, not distinct cats or visits.
 CatGuard runs entirely in the logged-in user session. It does **not** install a
 root helper, request an administrator password, or use a kernel/system extension.
 
+A native Windows version lives in [`windows/`](windows). It shares the behavior
+above except for Focus, which Windows does not have: there, Manual Arm and
+[webhooks](docs/WEBHOOKS.md) from other devices start the guard. See
+[CatGuard for Windows](docs/WINDOWS.md).
+
 ## Current status
+
+The Windows version passes its automated tests, but its hooks have not yet been
+exercised on a real keyboard and mouse, and no Windows release is published.
 
 The physical-versus-synthetic boundary, circle bypass, and input suppression
 have been exercised on a real external Apple keyboard and Magic Trackpad on

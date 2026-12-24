@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["catguard-core", "catguard-app"]
+
+[workspace.package]
+# The shipped version and build number come from Config/CatGuard-Info.plist
+# (see catguard-app/build.rs), so macOS and Windows can never disagree.
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/oana-ffg/catguard"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+# Any panic ends the process, and process exit removes the input hooks.
+panic = "abort"

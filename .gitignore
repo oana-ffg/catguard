@@ -4,3 +4,4 @@
 DerivedData/
 *.xcuserstate
 __pycache__/
+/windows/target/
