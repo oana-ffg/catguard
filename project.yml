@@ -48,6 +48,7 @@ targets:
       - sdk: AppKit.framework
       - sdk: AppIntents.framework
       - sdk: CoreGraphics.framework
+      - sdk: Network.framework
       - sdk: Security.framework
       - sdk: ServiceManagement.framework
       - sdk: UserNotifications.framework

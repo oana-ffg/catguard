@@ -56,11 +56,13 @@ final class GuardMaintenanceScheduler {
     func schedule(
         focusRefreshDelay: TimeInterval?,
         guardRetryDelay: TimeInterval? = nil,
+        remoteExpiryDelay: TimeInterval? = nil,
         isBypassed: Bool = false,
         action: @escaping @MainActor () async -> Void
     ) {
         var delay = focusRefreshDelay
         if let guardRetryDelay { delay = min(delay ?? guardRetryDelay, guardRetryDelay) }
+        if let remoteExpiryDelay { delay = min(delay ?? remoteExpiryDelay, remoteExpiryDelay) }
         // Preserve the existing one-second idle check only during bypass.
         if isBypassed { delay = min(delay ?? 1, 1) }
         cancel()

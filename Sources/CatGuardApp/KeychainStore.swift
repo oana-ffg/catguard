@@ -11,7 +11,7 @@ struct KeychainStore {
             case .unexpectedStatus(let status):
                 "Keychain operation failed (OSStatus \(status))."
             case .invalidStoredValue:
-                "The rescue phrase stored in Keychain is not valid UTF-8."
+                "The value stored in Keychain is not valid UTF-8."
             }
         }
     }
@@ -77,6 +77,18 @@ struct KeychainStore {
         let addStatus = SecItemAdd(newItem as CFDictionary, nil)
         guard addStatus == errSecSuccess else {
             throw Error.unexpectedStatus(addStatus)
+        }
+    }
+
+    func delete() throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw Error.unexpectedStatus(status)
         }
     }
 }

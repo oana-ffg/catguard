@@ -26,6 +26,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>CatGuard uses your local network only when webhooks are enabled to sync guard state with other devices.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Oana Alina Goge. MIT licensed.</string>
 	<key>SUFeedURL</key>

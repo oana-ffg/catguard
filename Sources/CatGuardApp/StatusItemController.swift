@@ -55,8 +55,8 @@ final class StatusItemController: NSObject {
             let title: String
             if coordinator.focusMonitoringUnavailable {
                 title =
-                    coordinator.manualArmActive
-                    ? "Focus monitoring unavailable — manual arm remains latched"
+                    coordinator.shouldGuard
+                    ? "Focus monitoring unavailable — other guard triggers remain active"
                     : "Focus monitoring unavailable — input left active"
             } else {
                 title = "Focus monitoring retrying — last known state preserved"
@@ -68,6 +68,15 @@ final class StatusItemController: NSObject {
             )
             focusIssueItem.isEnabled = false
             menu.addItem(focusIssueItem)
+        }
+        if let webhookIssue = coordinator.webhookIssueSummary {
+            let webhookIssueItem = NSMenuItem(
+                title: "Webhook issue: \(webhookIssue)",
+                action: nil,
+                keyEquivalent: ""
+            )
+            webhookIssueItem.isEnabled = false
+            menu.addItem(webhookIssueItem)
         }
         menu.addItem(.separator())
 
@@ -100,7 +109,22 @@ final class StatusItemController: NSObject {
             )
         }
 
-        if coordinator.focusActive {
+        if !coordinator.activeRemoteSources.isEmpty {
+            let sourcesItem = NSMenuItem(
+                title: "Remote triggers: \(coordinator.activeRemoteSources.joined(separator: ", "))",
+                action: nil,
+                keyEquivalent: ""
+            )
+            sourcesItem.isEnabled = false
+            menu.addItem(sourcesItem)
+            menu.addItem(
+                withTitle: "Clear remote triggers",
+                action: #selector(clearRemoteSources),
+                keyEquivalent: ""
+            )
+        }
+
+        if coordinator.hasAutoRearmSource {
             switch coordinator.protectionState {
             case .guarded:
                 menu.addItem(
@@ -110,8 +134,8 @@ final class StatusItemController: NSObject {
                 )
             case .bypassed:
                 menu.addItem(
-                    withTitle: "Re-arm Focus now",
-                    action: #selector(rearmFocusNow),
+                    withTitle: "Re-arm now",
+                    action: #selector(rearmNow),
                     keyEquivalent: ""
                 )
             default:
@@ -143,8 +167,12 @@ final class StatusItemController: NSObject {
         coordinator.activateManualGuard()
     }
 
-    @objc private func rearmFocusNow() {
-        coordinator.rearmFocusNow()
+    @objc private func rearmNow() {
+        coordinator.rearmNow()
+    }
+
+    @objc private func clearRemoteSources() {
+        coordinator.clearRemoteSources()
     }
 
     @objc private func openSettings() {

@@ -12,6 +12,7 @@ struct IssueDiagnostics {
     enum Event {
         case focusChanged(active: Bool)
         case focusCheckFailed(unavailable: Bool)
+        case remoteTriggerChanged(activeCount: Int)
         case protectionChanged(ProtectionState.DiagnosticState)
 
         var text: String {
@@ -20,6 +21,8 @@ struct IssueDiagnostics {
                 "Focus filter became \(active ? "active" : "inactive")."
             case .focusCheckFailed(let unavailable):
                 "Focus check failed. \(unavailable ? "Focus monitoring unavailable." : "Retry scheduled.")"
+            case .remoteTriggerChanged(let activeCount):
+                "Remote triggers active: \(activeCount)."
             case .protectionChanged(let state):
                 "Protection changed to \(state.rawValue)."
             }
@@ -46,9 +49,41 @@ struct IssueDiagnostics {
     let focusStateKnown: Bool
     let focusMonitoringUnavailable: Bool
     let manualArmActive: Bool
+    let webhookListenerEnabled: Bool
+    let activeRemoteSourceCount: Int
     let protection: ProtectionState.DiagnosticState
     let eventTap: EventTap
     let log: Log
+
+    init(
+        context: IssueReportContext,
+        architecture: Architecture,
+        accessibilityGranted: Bool,
+        inputMonitoringGranted: Bool,
+        focusActive: Bool,
+        focusStateKnown: Bool,
+        focusMonitoringUnavailable: Bool,
+        manualArmActive: Bool,
+        webhookListenerEnabled: Bool = false,
+        activeRemoteSourceCount: Int = 0,
+        protection: ProtectionState.DiagnosticState,
+        eventTap: EventTap,
+        log: Log
+    ) {
+        self.context = context
+        self.architecture = architecture
+        self.accessibilityGranted = accessibilityGranted
+        self.inputMonitoringGranted = inputMonitoringGranted
+        self.focusActive = focusActive
+        self.focusStateKnown = focusStateKnown
+        self.focusMonitoringUnavailable = focusMonitoringUnavailable
+        self.manualArmActive = manualArmActive
+        self.webhookListenerEnabled = webhookListenerEnabled
+        self.activeRemoteSourceCount = activeRemoteSourceCount
+        self.protection = protection
+        self.eventTap = eventTap
+        self.log = log
+    }
 
     func preview() -> String? {
         let focus = focusStateKnown ? (focusActive ? "active" : "inactive") : "unknown"
@@ -60,6 +95,8 @@ struct IssueDiagnostics {
             "Input Monitoring: \(inputMonitoringGranted ? "granted" : "not granted")",
             "Focus filter: \(focusMonitoringUnavailable ? "unavailable" : focus)",
             "Manual arm: \(manualArmActive ? "active" : "inactive")",
+            "Webhook listener: \(webhookListenerEnabled ? "enabled" : "disabled")",
+            "Active remote triggers: \(activeRemoteSourceCount)",
             "Protection: \(protection.rawValue)",
             "Event tap: \(eventTap.rawValue)",
             "",
