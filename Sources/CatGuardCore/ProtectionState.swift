@@ -41,6 +41,15 @@ enum ProtectionState: Equatable {
         case guarded
         case bypassed
         case unavailable
+
+        var webhookValue: String {
+            switch self {
+            case .inputActive: "input_active"
+            case .guarded: "guarded"
+            case .bypassed: "bypassed"
+            case .unavailable: "unavailable"
+            }
+        }
     }
 
     var diagnosticState: DiagnosticState {

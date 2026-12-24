@@ -859,7 +859,7 @@ final class GuardCoordinator: ObservableObject {
         return WebhookGuardResponse(
             source: request.source,
             action: request.action,
-            protection: protectionState.diagnosticState.rawValue,
+            protection: protectionState.diagnosticState.webhookValue,
             activeSources: activationReasons.activeRemoteSources
         )
     }
@@ -869,7 +869,7 @@ final class GuardCoordinator: ObservableObject {
         return WebhookStatusResponse(
             platform: "macos",
             appVersion: appVersion,
-            protection: protectionState.diagnosticState.rawValue,
+            protection: protectionState.diagnosticState.webhookValue,
             focusActive: focusActive,
             manualArmActive: manualArmActive,
             activeSources: activationReasons.activeRemoteSources

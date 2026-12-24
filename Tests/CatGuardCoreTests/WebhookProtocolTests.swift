@@ -267,4 +267,12 @@ struct WebhookProtocolTests {
         #expect(WebhookURLValidator.defaultSourceID(hostName: "Oana's Mac Studio") == "focus-oana-s-mac-studio")
         #expect(WebhookURLValidator.defaultSourceID(hostName: "!!!") == "focus-mac")
     }
+
+    @Test("Webhook protection state values match WEBHOOKS.md")
+    func webhookProtectionValuesMatchSpec() {
+        #expect(ProtectionState.inputActive.diagnosticState.webhookValue == "input_active")
+        #expect(ProtectionState.guarded.diagnosticState.webhookValue == "guarded")
+        #expect(ProtectionState.bypassed(.circle).diagnosticState.webhookValue == "bypassed")
+        #expect(ProtectionState.unavailable("err").diagnosticState.webhookValue == "unavailable")
+    }
 }
