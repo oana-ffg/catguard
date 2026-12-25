@@ -30,18 +30,24 @@ impl RescueSequenceMatcher {
         }
         self.last_letter_at = Some(now);
 
-        if letter == self.expected[self.matched] {
-            self.matched += 1;
-        } else {
-            self.matched = usize::from(letter == self.expected[0]);
-        }
-
+        self.matched = self.matched_after(letter);
         if self.matched < self.expected.len() {
             return false;
         }
         self.matched = 0;
         self.last_letter_at = None;
         true
+    }
+
+    /// The length of the longest beginning of the phrase that the typed letters now
+    /// end with. A letter that breaks one match can continue a shorter one: typing
+    /// `lololcat` completes `lolcat`.
+    fn matched_after(&self, letter: u8) -> usize {
+        let typed = &self.expected[..self.matched];
+        (0..=self.matched)
+            .rev()
+            .find(|&kept| self.expected[kept] == letter && typed.ends_with(&self.expected[..kept]))
+            .map_or(0, |kept| kept + 1)
     }
 }
 
@@ -77,6 +83,39 @@ mod tests {
             type_letters(&mut matcher(), "resrescue", Instant::now()).last(),
             Some(&true)
         );
+    }
+
+    #[test]
+    fn stray_letters_that_look_like_the_beginning_do_not_hide_the_phrase() {
+        for (phrase, typed) in [
+            ("lolcat", "lololcat"),
+            ("aabc", "aaabc"),
+            ("cocoa", "cococoa"),
+        ] {
+            let mut matcher = RescueSequenceMatcher::new(&RescuePhrase::parse(phrase).unwrap());
+            let results = type_letters(&mut matcher, typed, Instant::now());
+            assert_eq!(results.last(), Some(&true), "{phrase} in {typed}");
+        }
+    }
+
+    #[test]
+    fn matches_exactly_when_the_typed_text_first_ends_with_the_phrase() {
+        const LENGTH: usize = 10;
+        let start = Instant::now();
+        for phrase in ["aaab", "abab", "aabaa", "abaab"] {
+            for bits in 0..1_u32 << LENGTH {
+                let typed: String = (0..LENGTH)
+                    .map(|index| if bits >> index & 1 == 0 { 'a' } else { 'b' })
+                    .collect();
+                let mut matcher = RescueSequenceMatcher::new(&RescuePhrase::parse(phrase).unwrap());
+                let results = type_letters(&mut matcher, &typed, start);
+                assert_eq!(
+                    results.iter().position(|matched| *matched),
+                    (0..LENGTH).position(|last| typed[..=last].ends_with(phrase)),
+                    "{phrase} in {typed}"
+                );
+            }
+        }
     }
 
     #[test]
