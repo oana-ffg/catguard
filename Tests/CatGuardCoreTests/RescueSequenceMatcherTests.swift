@@ -41,7 +41,7 @@ func strayLettersThatLookLikeTheBeginningDoNotHideThePhrase(phrase: String, type
         matcher.observe(character, at: start.addingTimeInterval(Double(index) * 0.1))
     }
 
-    #expect(results.last == true)
+    #expect(results.firstIndex(of: true) == typed.count - 1)
 }
 
 @Test func excessiveGapResetsTheSequence() {
