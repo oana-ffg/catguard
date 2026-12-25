@@ -301,9 +301,7 @@ fn a_restart_restores_the_saved_setup_without_guarding() {
     assert_eq!(f.kind(), InputActive, "arming does not outlive the app");
     let calls = f.take_calls();
     assert!(calls.contains(&Call::Listen(5000)), "{calls:?}");
-    assert!(f.webhook(ON).is_some(), "the saved secret is in use");
-    f.webhook(OFF);
-    f.take_calls();
+    assert_eq!(f.incoming_secret.snapshot().secret.as_deref(), Some(SECRET));
     f.run(Command::ArmManually);
     assert_eq!(
         f.take_calls(),
