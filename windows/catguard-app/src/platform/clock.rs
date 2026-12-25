@@ -57,16 +57,18 @@ impl LocalClock for WindowsClock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catguard_core::time_format::civil_from_unix;
+    use catguard_core::time_format::parse_rfc3339;
     use std::time::Duration;
 
     #[test]
     fn local_time_is_utc_shifted_by_a_whole_quarter_hour() {
-        let at = UNIX_EPOCH + Duration::from_secs(1_766_584_996);
-        let local = WindowsClock.local(at);
-        // Every zone from UTC-12 to UTC+14.
-        let mut zones = (-12 * 4..=14 * 4).map(|quarters| 1_766_584_996 + quarters * 900);
-        assert!(zones.any(|unix| civil_from_unix(unix) == local));
+        const UTC: u64 = 1_766_584_996;
+        let local = WindowsClock.local(UNIX_EPOCH + Duration::from_secs(UTC));
+        let read_as_utc = parse_rfc3339(&format!("{local}Z").replace(' ', "T")).unwrap();
+        let shifted = read_as_utc.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let shift = shifted.cast_signed() - UTC.cast_signed();
+        assert_eq!(shift % 900, 0);
+        assert!((-12 * 3_600..=14 * 3_600).contains(&shift), "{shift}");
         assert!(!WindowsClock.zone_name().is_empty());
     }
 }

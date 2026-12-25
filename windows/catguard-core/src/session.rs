@@ -140,7 +140,7 @@ impl BypassIdleTimer {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
-    use crate::time_format::civil_from_unix;
+    use crate::time_format::testing::civil_from_unix;
 
     /// UTC+1 with a fixed name.
     pub struct FixedZone;

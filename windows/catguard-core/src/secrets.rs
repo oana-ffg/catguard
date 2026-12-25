@@ -47,6 +47,10 @@ pub(crate) mod testing {
             self.values.lock().unwrap().get(name).cloned()
         }
 
+        pub fn names(&self) -> Vec<String> {
+            self.values.lock().unwrap().keys().cloned().collect()
+        }
+
         pub fn set(&self, name: &str, value: &str) {
             self.values
                 .lock()
