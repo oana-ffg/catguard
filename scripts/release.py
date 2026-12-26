@@ -179,7 +179,7 @@ def main():
         run("ditto", app, dmg_root / "CatGuard.app")
         (dmg_root / "Applications").symlink_to("/Applications")
         dmg = output / f"CatGuard-{version}.dmg"
-        run("diskutil", "image", "create", "from", "--volumeName", "CatGuard", "--format", "UDZO", dmg_root, dmg)
+        run("/usr/sbin/diskutil", "image", "create", "from", "--volumeName", "CatGuard", "--format", "UDZO", dmg_root, dmg)
         with signing_identity(work_certificate(work, args.certificate_entry), args.private_key_entry) as identity:
             sign(dmg, IDENTIFIER + ".installer", args.team, identity, runtime=False)
         notarize(dmg, args.notary_entry, output / "dmg-notary-log.json")
