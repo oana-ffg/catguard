@@ -7,7 +7,10 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import json
+import zipfile
 import release
+import release_windows
 import macos_signing
 
 
@@ -79,6 +82,41 @@ class ReleaseGuards(unittest.TestCase):
         except ValueError:
             with self.assertRaisesRegex(ValueError, "submission failed.*detach failed"):
                 macos_signing.cleanup_preserving_error(failed_cleanup)
+
+    def test_windows_archive_validation_and_appcast_format(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            good = root / "CatGuard-0.4.0-windows-x86_64.zip"
+            with zipfile.ZipFile(good, "w") as zf:
+                zf.writestr("CatGuard.exe", b"MZtest-pe-binary")
+            release_windows.validate_windows_archive(good)
+
+            feed = root / "windows-appcast.json"
+            payload = release_windows.write_windows_appcast(feed, good, "sig-b64", "0.4.0", 5)
+            parsed = json.loads(feed.read_text(encoding="utf-8"))
+            self.assertEqual(parsed, payload)
+            self.assertEqual(parsed["version"], "0.4.0")
+            self.assertEqual(parsed["build"], 5)
+            self.assertEqual(parsed["minimumWindowsBuild"], 19041)
+            self.assertEqual(parsed["length"], good.stat().st_size)
+            self.assertEqual(parsed["edSignature"], "sig-b64")
+            self.assertEqual(
+                parsed["url"],
+                "https://github.com/oana-ffg/catguard/releases/download/v0.4.0/CatGuard-0.4.0-windows-x86_64.zip",
+            )
+
+            bad_extra = root / "bad-extra.zip"
+            with zipfile.ZipFile(bad_extra, "w") as zf:
+                zf.writestr("CatGuard.exe", b"MZtest")
+                zf.writestr("extra.dll", b"MZextra")
+            with self.assertRaisesRegex(ValueError, "only CatGuard.exe"):
+                release_windows.validate_windows_archive(bad_extra)
+
+            bad_magic = root / "bad-magic.zip"
+            with zipfile.ZipFile(bad_magic, "w") as zf:
+                zf.writestr("CatGuard.exe", b"#!/bin/sh")
+            with self.assertRaisesRegex(ValueError, "not a valid Windows PE"):
+                release_windows.validate_windows_archive(bad_magic)
 
 
 if __name__ == "__main__":
