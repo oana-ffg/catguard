@@ -31,15 +31,24 @@ public struct RescueSequenceMatcher: Sendable {
         }
         lastCharacterAt = timestamp
 
-        if normalized == expectedCharacters[matchedCharacterCount] {
-            matchedCharacterCount += 1
-        } else {
-            matchedCharacterCount = normalized == expectedCharacters[0] ? 1 : 0
-        }
-
+        matchedCharacterCount = matchedCharacterCount(after: normalized)
         guard matchedCharacterCount == expectedCharacters.count else { return false }
         reset()
         return true
+    }
+
+    /// The length of the longest beginning of the phrase that the typed characters now
+    /// end with. A character that breaks one match can continue a shorter one: typing
+    /// `lololcat` completes `lolcat`.
+    private func matchedCharacterCount(after character: Character) -> Int {
+        let typed = expectedCharacters.prefix(matchedCharacterCount)
+        for kept in (0...matchedCharacterCount).reversed()
+        where expectedCharacters[kept] == character
+            && typed.suffix(kept) == expectedCharacters.prefix(kept)
+        {
+            return kept + 1
+        }
+        return 0
     }
 
     private mutating func reset() {

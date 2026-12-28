@@ -32,6 +32,18 @@ import Testing
     #expect(results.last == true)
 }
 
+@Test(arguments: [("lolcat", "lololcat"), ("aabc", "aaabc"), ("cocoa", "cococoa")])
+func strayLettersThatLookLikeTheBeginningDoNotHideThePhrase(phrase: String, typed: String) {
+    var matcher = RescueSequenceMatcher(sequence: phrase)
+    let start = Date(timeIntervalSinceReferenceDate: 4_000)
+
+    let results = typed.enumerated().map { index, character in
+        matcher.observe(character, at: start.addingTimeInterval(Double(index) * 0.1))
+    }
+
+    #expect(results.firstIndex(of: true) == typed.count - 1)
+}
+
 @Test func excessiveGapResetsTheSequence() {
     var matcher = RescueSequenceMatcher(sequence: "rescue", maximumGap: 1)
     let start = Date(timeIntervalSinceReferenceDate: 3_000)
