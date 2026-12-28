@@ -178,6 +178,19 @@ fn fixture() -> Fixture {
     fixture_with(|_, _| {})
 }
 
+/// The next start with the files and credentials that `previous` left behind.
+fn restarted(previous: &Fixture) -> Fixture {
+    fixture_with(|secrets, settings| {
+        for name in previous.secrets.names() {
+            secrets.set(&name, &previous.secrets.get(&name).unwrap());
+        }
+        for entry in std::fs::read_dir(previous.directory.path()).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), settings.directory().join(entry.file_name())).unwrap();
+        }
+    })
+}
+
 /// Incoming webhooks are enabled and have a secret.
 fn webhook_fixture() -> Fixture {
     let mut f = fixture_with(|secrets, _| secrets.set(INCOMING_WEBHOOK_SECRET, SECRET));
@@ -269,6 +282,53 @@ fn starts_idle_without_hooks_listener_or_credential_reads() {
         f.coordinator.snapshot().webhooks.secret,
         SecretState::NotChecked
     );
+}
+
+#[test]
+fn a_restart_restores_the_saved_setup_without_guarding() {
+    let mut before = webhook_fixture();
+    before.run(Command::SetIncomingWebhookPort("5000".into()));
+    before.run(Command::SaveRescuePhrase("whiskers".into()));
+    before.run(Command::SetCircleEnabled(false));
+    for _ in 0..2 {
+        assert!(before.ask(|reply| Command::AddTarget(new_target(), reply)));
+    }
+    let id = before.coordinator.snapshot().webhooks.targets[0].target.id;
+    before.run(Command::SetTargetEnabled(id, false));
+    before.run(Command::ArmManually);
+
+    let mut f = restarted(&before);
+    assert_eq!(f.kind(), InputActive, "arming does not outlive the app");
+    let calls = f.take_calls();
+    assert!(calls.contains(&Call::Listen(5000)), "{calls:?}");
+    assert_eq!(f.incoming_secret.snapshot().secret.as_deref(), Some(SECRET));
+    f.run(Command::ArmManually);
+    assert_eq!(
+        f.take_calls(),
+        [
+            Call::Guard {
+                circle: false,
+                phrase: "whiskers".to_owned()
+            },
+            Call::Reconcile {
+                active: true,
+                targets: 1
+            }
+        ]
+    );
+}
+
+#[test]
+fn unreadable_preferences_are_reported_and_kept() {
+    let mut f = fixture_with(|_, settings| {
+        std::fs::write(settings.directory().join("settings.json"), "{broken").unwrap();
+    });
+    let message = f.coordinator.snapshot().settings_message.unwrap();
+    assert!(message.contains("settings.unreadable.json"), "{message}");
+    f.run(Command::SetCircleEnabled(false));
+    let kept = f.directory.path().join("settings.unreadable.json");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "{broken");
+    assert!(!restarted(&f).coordinator.snapshot().circle_enabled);
 }
 
 #[test]
@@ -576,6 +636,21 @@ fn listener_failures_back_off_and_recover() {
     f.advance(16);
     assert_eq!(issue(&f), None);
     assert!(f.coordinator.snapshot().webhooks.listening);
+}
+
+#[test]
+fn a_listener_that_dies_while_running_is_reported_and_restarted() {
+    let mut f = webhook_fixture();
+    let failure = Event::ListenerFailed("the network went away".to_owned());
+    f.coordinator.handle(failure, f.now);
+    let webhooks = f.coordinator.snapshot().webhooks;
+    assert!(!webhooks.listening);
+    assert_eq!(webhooks.operational_issue(), Some("the network went away"));
+    f.advance(2);
+    assert_eq!(f.take_calls(), [Call::Listen(38_471)]);
+    let webhooks = f.coordinator.snapshot().webhooks;
+    assert!(webhooks.listening);
+    assert_eq!(webhooks.operational_issue(), None);
 }
 
 #[test]

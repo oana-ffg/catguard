@@ -1,36 +1,8 @@
 //! The two timestamp formats the issue service speaks. Everything is UTC.
 
-use crate::session::LocalDateTime;
 use std::time::{Duration, SystemTime};
 
 const SECONDS_PER_DAY: i64 = 86_400;
-
-/// Proleptic Gregorian date and time for a Unix timestamp.
-pub fn civil_from_unix(unix: i64) -> LocalDateTime {
-    let days = unix.div_euclid(SECONDS_PER_DAY);
-    let seconds = unix.rem_euclid(SECONDS_PER_DAY);
-    // Howard Hinnant's civil_from_days, counting years from 0000-03-01.
-    let shifted = days + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let day_of_era = shifted.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    LocalDateTime {
-        year: (year_of_era + era * 400 + i64::from(month <= 2)) as u16,
-        month: month as u8,
-        day: (day_of_year - (153 * month_index + 2) / 5 + 1) as u8,
-        hour: (seconds / 3_600) as u8,
-        minute: (seconds / 60 % 60) as u8,
-        second: (seconds % 60) as u8,
-    }
-}
 
 fn unix_from_civil(year: i64, month: i64, day: i64, seconds_of_day: i64) -> Option<i64> {
     let days_in_month = match month {
@@ -131,7 +103,41 @@ pub fn parse_rfc3339(text: &str) -> Option<SystemTime> {
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use super::SECONDS_PER_DAY;
+    use crate::session::LocalDateTime;
+
+    /// Proleptic Gregorian date and time for a Unix timestamp.
+    pub fn civil_from_unix(unix: i64) -> LocalDateTime {
+        let days = unix.div_euclid(SECONDS_PER_DAY);
+        let seconds = unix.rem_euclid(SECONDS_PER_DAY);
+        // Howard Hinnant's civil_from_days, counting years from 0000-03-01.
+        let shifted = days + 719_468;
+        let era = shifted.div_euclid(146_097);
+        let day_of_era = shifted.rem_euclid(146_097);
+        let year_of_era =
+            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let month_index = (5 * day_of_year + 2) / 153;
+        let month = if month_index < 10 {
+            month_index + 3
+        } else {
+            month_index - 9
+        };
+        LocalDateTime {
+            year: (year_of_era + era * 400 + i64::from(month <= 2)) as u16,
+            month: month as u8,
+            day: (day_of_year - (153 * month_index + 2) / 5 + 1) as u8,
+            hour: (seconds / 3_600) as u8,
+            minute: (seconds / 60 % 60) as u8,
+            second: (seconds % 60) as u8,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::testing::civil_from_unix;
     use super::*;
 
     fn at(unix: u64) -> SystemTime {

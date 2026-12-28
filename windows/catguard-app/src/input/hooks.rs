@@ -34,8 +34,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
-/// Fast mice report 8000 times a second. The circle detector needs far less.
-const MOTION_INTERVAL: Duration = Duration::from_millis(8);
 const WM_COMMANDS_WAITING: u32 = WM_APP;
 
 const NO_GUARD: u64 = 0;
@@ -167,8 +165,6 @@ struct HookThread {
     /// The command that `policy` is guarding for.
     guard: u64,
     notify: Box<dyn Fn(InputNotification)>,
-    raw: MotionBuffer,
-    hooked: MotionBuffer,
 }
 
 /// Runs `action` on the hook thread's state. `None` if the state is in use further
@@ -186,8 +182,6 @@ fn run(
         policy: InputPolicy::default(),
         guard: NO_GUARD,
         notify,
-        raw: MotionBuffer::default(),
-        hooked: MotionBuffer::default(),
     }));
     // SAFETY: creates a message-only window of a predefined class on this thread.
     let window = unsafe {
@@ -419,10 +413,7 @@ fn on_raw_input(message: LPARAM) {
         let now = Instant::now();
         handle(|state| Verdict {
             block: false,
-            notify: state
-                .raw
-                .add(dx, dy, now)
-                .and_then(|(dx, dy)| state.policy.on_motion(MotionSource::RawInput, dx, dy, now)),
+            notify: state.policy.on_motion(MotionSource::RawInput, dx, dy, now),
         });
     }
 }
@@ -450,33 +441,8 @@ impl HookThread {
         let mut current = POINT::default();
         // SAFETY: `current` is a valid out pointer.
         unsafe { GetCursorPos(&mut current) }.ok()?;
-        let (dx, dy) = self
-            .hooked
-            .add(next.x - current.x, next.y - current.y, now)?;
+        let (dx, dy) = (next.x - current.x, next.y - current.y);
         self.policy.on_motion(MotionSource::Hook, dx, dy, now)
-    }
-}
-
-/// Adds up motion between reports.
-#[derive(Default)]
-struct MotionBuffer {
-    pending: (i32, i32),
-    last_report: Option<Instant>,
-}
-
-impl MotionBuffer {
-    fn add(&mut self, dx: i32, dy: i32, now: Instant) -> Option<(i32, i32)> {
-        self.pending = (
-            self.pending.0.saturating_add(dx),
-            self.pending.1.saturating_add(dy),
-        );
-        let due = self
-            .last_report
-            .is_none_or(|at| now.saturating_duration_since(at) >= MOTION_INTERVAL);
-        due.then(|| {
-            self.last_report = Some(now);
-            std::mem::take(&mut self.pending)
-        })
     }
 }
 
@@ -505,8 +471,6 @@ mod tests {
             policy,
             guard: 7,
             notify: Box::new(move |notification| notify.send(notification).unwrap()),
-            raw: MotionBuffer::default(),
-            hooked: MotionBuffer::default(),
         }));
         let click = |state: &mut HookThread| {
             let button = VirtualKey(u32::from(VK_LBUTTON.0));
@@ -528,19 +492,6 @@ mod tests {
         stop_blocking();
         assert!(!handle(click));
         HOOK_THREAD.set(None);
-    }
-
-    #[test]
-    fn motion_is_added_up_between_reports_without_loss() {
-        let mut buffer = MotionBuffer::default();
-        let start = Instant::now();
-        let mut total = 0;
-        for step in 0..=800 {
-            let now = start + Duration::from_micros(125) * step;
-            total += buffer.add(1, 0, now).map_or(0, |(dx, _)| dx);
-        }
-        assert_eq!(total + buffer.pending.0, 801);
-        assert!(buffer.pending.0 < 64);
     }
 
     /// Never guards or bypasses, so it installs no hooks.
