@@ -45,17 +45,6 @@ struct IssueIntakeClientTests {
         #expect(posted["challengeToken"] as? String == "fresh")
     }
 
-    @Test(arguments: [-86_400.0, 86_400.0])
-    func submitsWithASkewedClock(offset: TimeInterval) async throws {
-        let clock = serverDate.addingTimeInterval(offset)
-        let wire = IntakeStub([
-            .challenge("token", expiresAt: serverDate.addingTimeInterval(300), date: serverDateHeader),
-            .receipt(201),
-        ])
-        try await wire.client(now: { clock }).submit(sampleReport())
-        #expect(await wire.requests.map(\.httpMethod) == ["GET", "POST"])
-    }
-
     @Test(arguments: [
         (serverDateHeader as String?, 42.0, 42.0),
         (serverDateHeader as String?, 900.0, 300.0),

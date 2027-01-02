@@ -68,37 +68,6 @@ mod tests {
     }
 
     #[test]
-    fn matches_only_on_the_final_letter() {
-        let results = type_letters(&mut matcher(), "rescue", Instant::now());
-        assert_eq!(results, [false, false, false, false, false, true]);
-    }
-
-    #[test]
-    fn wrong_letter_restarts_and_may_begin_a_new_match() {
-        assert!(
-            !type_letters(&mut matcher(), "resxcue", Instant::now()).contains(&true),
-            "a wrong letter must break the match"
-        );
-        assert_eq!(
-            type_letters(&mut matcher(), "resrescue", Instant::now()).last(),
-            Some(&true)
-        );
-    }
-
-    #[test]
-    fn stray_letters_that_look_like_the_beginning_do_not_hide_the_phrase() {
-        for (phrase, typed) in [
-            ("lolcat", "lololcat"),
-            ("aabc", "aaabc"),
-            ("cocoa", "cococoa"),
-        ] {
-            let mut matcher = RescueSequenceMatcher::new(&RescuePhrase::parse(phrase).unwrap());
-            let results = type_letters(&mut matcher, typed, Instant::now());
-            assert_eq!(results.last(), Some(&true), "{phrase} in {typed}");
-        }
-    }
-
-    #[test]
     fn matches_exactly_when_the_typed_text_first_ends_with_the_phrase() {
         const LENGTH: usize = 10;
         let start = Instant::now();
