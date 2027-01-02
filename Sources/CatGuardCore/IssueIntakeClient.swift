@@ -1,8 +1,15 @@
 import Foundation
+import Security
+
+enum OwnerTokenLookup: Sendable, Equatable {
+    case absent
+    case present(String)
+    case failed
+}
 
 struct IssueIntakeFailure: LocalizedError, Equatable {
     enum Reason: Equatable {
-        case expiredChallenge, invalidChallenge, invalidReport, pending, conflict, tooLarge
+        case expiredChallenge, invalidChallenge, invalidReport, unauthorized, credentialError, pending, conflict, tooLarge
         case unsupportedMediaType, rateLimited, duplicateReport, deliveryFailed, unavailable
         case network, unexpectedResponse, retryWindowExpired
     }
@@ -21,6 +28,10 @@ struct IssueIntakeFailure: LocalizedError, Equatable {
             "CatGuard couldn’t complete the submission challenge. Try sending again."
         case .invalidReport:
             "The reporting service rejected the report. Check the fields and try again."
+        case .unauthorized:
+            "The local reporter token was rejected by the reporting service."
+        case .credentialError:
+            "Could not read the local reporter token from macOS Keychain."
         case .pending:
             "Your previous submission is still being delivered. Retry when the wait ends."
         case .conflict:
@@ -51,6 +62,7 @@ struct IssueIntakeFailure: LocalizedError, Equatable {
         switch (status, code) {
         case (400, "invalid_challenge"): reason = .invalidChallenge
         case (400, _): reason = .invalidReport
+        case (401, _): reason = .unauthorized
         case (409, "report_pending"): reason = .pending
         case (409, "report_id_conflict"): reason = .conflict
         case (413, _): reason = .tooLarge
@@ -72,19 +84,24 @@ struct IssueIntakeFailure: LocalizedError, Equatable {
 
 struct IssueIntakeClient: Sendable {
     private static let baseURL = URL(string: "https://issue-intake.firefungames.workers.dev")!
+    private static let ownerTokenService = "com.firefungames.issue-intake"
+    private static let ownerTokenAccount = "owner-token"
     // The intake protocol issues five-minute challenges. Leave a margin when the server clock is unavailable.
     private static let challengeLifetime: TimeInterval = 300
     private static let fallbackChallengeLifetime: TimeInterval = 270
 
     private let send: @Sendable (URLRequest) async throws -> (Data, URLResponse)
     private let now: @Sendable () -> Date
+    private let ownerToken: @Sendable () async -> OwnerTokenLookup
 
     init(
         send: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse),
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        ownerToken: @escaping @Sendable () async -> OwnerTokenLookup = { .absent }
     ) {
         self.send = send
         self.now = now
+        self.ownerToken = ownerToken
     }
 
     /// A session retains its delegate until invalidated, so every client shares
@@ -101,7 +118,10 @@ struct IssueIntakeClient: Sendable {
     }()
 
     static func live() -> Self {
-        Self { request in try await liveSession.data(for: request) }
+        Self(
+            send: { request in try await liveSession.data(for: request) },
+            ownerToken: Self.readOwnerToken
+        )
     }
 
     func submit(
@@ -177,6 +197,18 @@ struct IssueIntakeClient: Sendable {
         var request = URLRequest(url: Self.baseURL.appending(path: "/v1/reports"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if request.url?.scheme == "https",
+           request.url?.host == Self.baseURL.host {
+            switch await ownerToken() {
+            case .absent:
+                break
+            case .present(let raw):
+                guard let token = Self.validatedToken(raw) else { throw IssueIntakeFailure(.credentialError) }
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            case .failed:
+                throw IssueIntakeFailure(.credentialError)
+            }
+        }
         request.httpBody = body
         let (data, response) = try await response(for: request)
         guard response.statusCode == 201 || response.statusCode == 200 else {
@@ -254,5 +286,51 @@ struct IssueIntakeClient: Sendable {
         ) {
             completionHandler(nil)
         }
+    }
+
+    static func validatedToken(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .newlines)
+        guard !trimmed.isEmpty,
+              trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7E }) else { return nil }
+        return trimmed
+    }
+
+    private static func readOwnerToken() async -> OwnerTokenLookup {
+        await Task.detached(priority: .utility) { readOwnerTokenSync() }.value
+    }
+
+    private static func readOwnerTokenSync() -> OwnerTokenLookup {
+        let existsQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: ownerTokenService,
+            kSecAttrAccount as String: ownerTokenAccount,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var attrOut: CFTypeRef?
+        let existsStatus = SecItemCopyMatching(existsQuery as CFDictionary, &attrOut)
+        if existsStatus == errSecItemNotFound { return .absent }
+        guard existsStatus == errSecSuccess else { return .failed }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = ["find-generic-password", "-s", ownerTokenService, "-a", ownerTokenAccount, "-w"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        do { try process.run() } catch { return .failed }
+        if done.wait(timeout: .now() + .seconds(3)) == .timedOut {
+            process.terminate()
+            return .failed
+        }
+        if process.terminationStatus == 44 { return .absent }
+        guard process.terminationStatus == 0,
+              let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8),
+              let token = validatedToken(text) else {
+            return .failed
+        }
+        return .present(token)
     }
 }

@@ -10,6 +10,76 @@ use windows::core::{Error, HSTRING, PWSTR};
 
 pub struct CredentialManager;
 
+impl CredentialManager {
+    /// Reads the optional machine-local FireFun report-intake token from Windows Credential Manager.
+    /// Generic text credentials on Windows are stored as UTF-16LE, with ASCII/UTF-8 fallback.
+    pub fn read_owner_intake_token() -> catguard_core::issue::client::OwnerTokenLookup {
+        use catguard_core::issue::client::OwnerTokenLookup;
+        let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: `credential` is a valid out pointer.
+        let result = unsafe {
+            CredReadW(
+                &HSTRING::from("com.firefungames.issue-intake"),
+                CRED_TYPE_GENERIC,
+                None,
+                &mut credential,
+            )
+        };
+        match result {
+            Ok(()) if !credential.is_null() => {}
+            Err(error) if is_missing(&error) => return OwnerTokenLookup::Absent,
+            _ => return OwnerTokenLookup::Failed,
+        }
+        // SAFETY: Windows owns the credential buffer until `CredFree`.
+        let mut bytes = unsafe {
+            let CREDENTIALW {
+                CredentialBlob: blob,
+                CredentialBlobSize: size,
+                ..
+            } = *credential;
+            let data = if blob.is_null() || size == 0 || size > 4096 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(blob, size as usize).to_vec()
+            };
+            CredFree(credential.cast());
+            data
+        };
+        let token = decode_owner_token_bytes(&bytes);
+        bytes.fill(0);
+        match token {
+            Some(value) => OwnerTokenLookup::Present(value),
+            None => OwnerTokenLookup::Failed,
+        }
+    }
+}
+
+fn decode_owner_token_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes.len().is_multiple_of(2) {
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .collect();
+        if let Ok(text) = String::from_utf16(&units)
+            && let Some(valid) =
+                catguard_core::issue::client::IssueIntakeClient::validate_owner_token(&text)
+        {
+            return Some(valid);
+        }
+    }
+    if !bytes.contains(&0)
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return catguard_core::issue::client::IssueIntakeClient::validate_owner_token(text);
+    }
+    None
+}
+
 impl SecretStore for CredentialManager {
     fn read(&self, name: &str) -> Result<Option<String>, SecretError> {
         let mut credential: *mut CREDENTIALW = std::ptr::null_mut();

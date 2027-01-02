@@ -18,11 +18,20 @@ const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const CHALLENGE_LIFETIME: Duration = Duration::from_secs(300);
 const FALLBACK_CHALLENGE_LIFETIME: Duration = Duration::from_secs(270);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnerTokenLookup {
+    Absent,
+    Present(String),
+    Failed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureReason {
     ExpiredChallenge,
     InvalidChallenge,
     InvalidReport,
+    Unauthorized,
+    CredentialError,
     Pending,
     Conflict,
     TooLarge,
@@ -65,6 +74,7 @@ impl IssueIntakeFailure {
         let reason = match (response.status, code) {
             (400, Some("invalid_challenge")) => Reason::InvalidChallenge,
             (400, _) => Reason::InvalidReport,
+            (401, _) => Reason::Unauthorized,
             (409, Some("report_pending")) => Reason::Pending,
             (409, Some("report_id_conflict")) => Reason::Conflict,
             (413, _) => Reason::TooLarge,
@@ -105,6 +115,12 @@ impl fmt::Display for IssueIntakeFailure {
             }
             Reason::InvalidReport => {
                 "The reporting service rejected the report. Check the fields and try again."
+            }
+            Reason::Unauthorized => {
+                "The local reporter token was rejected by the reporting service."
+            }
+            Reason::CredentialError => {
+                "Could not read the local reporter token from Windows Credential Manager."
             }
             Reason::Pending => {
                 "Your previous submission is still being delivered. Retry when the wait ends."
@@ -171,6 +187,7 @@ struct Challenge {
 pub struct IssueIntakeClient {
     transport: Arc<dyn HttpTransport>,
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    owner_token: Arc<dyn Fn() -> OwnerTokenLookup + Send + Sync>,
 }
 
 impl IssueIntakeClient {
@@ -182,7 +199,27 @@ impl IssueIntakeClient {
         transport: Arc<dyn HttpTransport>,
         now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
     ) -> Self {
-        Self { transport, now }
+        Self {
+            transport,
+            now,
+            owner_token: Arc::new(|| OwnerTokenLookup::Absent),
+        }
+    }
+
+    pub fn with_owner_token(
+        mut self,
+        owner_token: Arc<dyn Fn() -> OwnerTokenLookup + Send + Sync>,
+    ) -> Self {
+        self.owner_token = owner_token;
+        self
+    }
+
+    pub fn validate_owner_token(raw: &str) -> Option<String> {
+        let trimmed = raw.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() || !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+            return None;
+        }
+        Some(trimmed.to_owned())
     }
 
     /// Submits the report, blocking the calling thread. `will_post` runs right
@@ -323,6 +360,20 @@ impl IssueIntakeClient {
         let mut headers = Vec::new();
         if method == Method::Post {
             headers.push(("Content-Type", "application/json".to_owned()));
+            if path == "/v1/reports" {
+                match (self.owner_token)() {
+                    OwnerTokenLookup::Absent => {}
+                    OwnerTokenLookup::Present(raw) => {
+                        let token = Self::validate_owner_token(&raw).ok_or_else(|| {
+                            IssueIntakeFailure::new(FailureReason::CredentialError)
+                        })?;
+                        headers.push(("Authorization", format!("Bearer {token}")));
+                    }
+                    OwnerTokenLookup::Failed => {
+                        return Err(IssueIntakeFailure::new(FailureReason::CredentialError));
+                    }
+                }
+            }
         }
         let request = HttpRequest {
             method,
@@ -635,5 +686,54 @@ mod tests {
         );
         assert_eq!(result, Err(SubmitError::Cancelled));
         assert!(stub.methods().is_empty());
+    }
+
+    #[test]
+    fn attaches_owner_bearer_token_only_to_report_post_and_surfaces_unauthorized() {
+        let stub = IntakeStub::new(vec![challenge("t"), Reply::Receipt(201)]);
+        let client = IssueIntakeClient::with_clock(stub.clone(), Arc::new(|| epoch(0)))
+            .with_owner_token(Arc::new(|| {
+                OwnerTokenLookup::Present("cg_win_token\r\n".to_owned())
+            }));
+        assert_eq!(
+            client.submit(&report(None), &AtomicBool::new(false), &mut |_| Ok(())),
+            Ok(())
+        );
+        let requests = stub.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests[0]
+                .headers
+                .iter()
+                .all(|(k, _)| *k != "Authorization")
+        );
+        assert!(
+            requests[1]
+                .headers
+                .iter()
+                .any(|(k, v)| *k == "Authorization" && v == "Bearer cg_win_token")
+        );
+
+        let rejected = IntakeStub::new(vec![
+            challenge("t2"),
+            http(401, &[], r#"{"ok":false,"error":"unauthorized"}"#),
+        ]);
+        let rejecting = IssueIntakeClient::with_clock(rejected.clone(), Arc::new(|| epoch(0)))
+            .with_owner_token(Arc::new(|| OwnerTokenLookup::Present("revoked".to_owned())));
+        assert_eq!(
+            rejecting.submit(&report(None), &AtomicBool::new(false), &mut |_| Ok(())),
+            failure(Reason::Unauthorized, None)
+        );
+
+        let cred_fail_stub = IntakeStub::new(vec![challenge("t3")]);
+        let cred_fail_client =
+            IssueIntakeClient::with_clock(cred_fail_stub.clone(), Arc::new(|| epoch(0)))
+                .with_owner_token(Arc::new(|| OwnerTokenLookup::Failed));
+        assert_eq!(
+            cred_fail_client.submit(&report(None), &AtomicBool::new(false), &mut |_| Ok(())),
+            failure(Reason::CredentialError, None)
+        );
+        assert_eq!(cred_fail_stub.methods(), vec![Method::Get]);
+        assert_eq!(IssueIntakeClient::validate_owner_token("bad token"), None);
     }
 }

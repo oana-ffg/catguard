@@ -178,7 +178,9 @@ impl Services {
             runtime,
             updater,
             news,
-            issue_client: IssueIntakeClient::new(transport),
+            issue_client: IssueIntakeClient::new(transport).with_owner_token(Arc::new(
+                crate::platform::credentials::CredentialManager::read_owner_intake_token,
+            )),
             report: Arc::new(Mutex::new(IssueReportModel::new(context))),
         };
         Ok((services, is_first_launch))

@@ -423,6 +423,30 @@ struct IssueReportModelTests {
         #expect(posts[0]["reportId"] as? String == posts[1]["reportId"] as? String)
     }
 
+    @Test func attachesOwnerBearerTokenOnlyToReportPostAndSurfacesUnauthorized() async throws {
+        let wire = IntakeStub([.challenge("tok"), .receipt(201)])
+        let authed = wire.client(ownerToken: { .present("catguard_owner_token\n") })
+        try await authed.submit(try sampleReport())
+        let requests = await wire.requests
+        #expect(requests.count == 2)
+        #expect(requests[0].value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(requests[1].value(forHTTPHeaderField: "Authorization") == "Bearer catguard_owner_token")
+
+        let rejected = IntakeStub([.challenge("tok2"), .problem(401, "unauthorized")])
+        let rejectingClient = rejected.client(ownerToken: { .present("revoked_token") })
+        await #expect(throws: IssueIntakeFailure(.unauthorized)) {
+            try await rejectingClient.submit(try sampleReport())
+        }
+
+        let credFailWire = IntakeStub([.challenge("tok3")])
+        let credFailClient = credFailWire.client(ownerToken: { .failed })
+        await #expect(throws: IssueIntakeFailure(.credentialError)) {
+            try await credFailClient.submit(try sampleReport())
+        }
+        #expect(await credFailWire.requests.map(\.httpMethod) == ["GET"])
+        #expect(IssueIntakeClient.validatedToken("bad space") == nil)
+    }
+
     private func makeModel(_ wire: IntakeStub, clock: TestIntakeClock = TestIntakeClock()) -> IssueReportModel {
         IssueReportModel(
             context: reportContext, client: wire.client(now: clock.now), now: clock.now
@@ -476,8 +500,11 @@ private actor IntakeStub {
         self.replies = replies
     }
 
-    nonisolated func client(now: @escaping @Sendable () -> Date = { Date() }) -> IssueIntakeClient {
-        IssueIntakeClient(send: { request in try await self.send(request) }, now: now)
+    nonisolated func client(
+        now: @escaping @Sendable () -> Date = { Date() },
+        ownerToken: @escaping @Sendable () async -> OwnerTokenLookup = { .absent }
+    ) -> IssueIntakeClient {
+        IssueIntakeClient(send: { request in try await self.send(request) }, now: now, ownerToken: ownerToken)
     }
 
     private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
